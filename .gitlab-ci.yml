@@ -80,7 +80,7 @@ test:linux:
     - python -c "import wimf.wimf_cpp, wimf.wimf_v2_cpp; assert wimf.runtime_info()['native']"
     - >-
       c++ -std=c++17 -O3 -fPIC -shared -DOXADEL_BUILDING_DLL -DOXADEL_SHARED -Iinclude -Isrc
-      src/oxadel_core.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
+      src/oxadel_core.cpp src/oxadel_crc.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
       src/oxadel_anti_rot.cpp src/oxadel_palette.cpp src/oxadel_predictive.cpp src/oxadel_c.cpp
       -pthread -o liboxadel.so
     - >-
@@ -286,7 +286,7 @@ native:sanitizers:
       c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
       -Wall -Wextra -Iinclude -Isrc
       tests/test_abi_matrix.cpp
-      src/oxadel_core.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
+      src/oxadel_core.cpp src/oxadel_crc.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
       src/oxadel_anti_rot.cpp src/oxadel_palette.cpp src/oxadel_predictive.cpp src/oxadel_c.cpp
       -pthread -o oxadel_abi_matrix_asan
     - ./oxadel_abi_matrix_asan
@@ -294,7 +294,7 @@ native:sanitizers:
       c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
       -Wall -Wextra -Iinclude -Isrc
       tests/cpp/fuzz_oxadel_parser.cpp
-      src/oxadel_core.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
+      src/oxadel_core.cpp src/oxadel_crc.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp
       src/oxadel_anti_rot.cpp src/oxadel_palette.cpp src/oxadel_predictive.cpp src/oxadel_c.cpp
       -pthread -o fuzz_oxadel_parser
     - ./fuzz_oxadel_parser

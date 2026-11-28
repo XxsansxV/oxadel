@@ -61,6 +61,10 @@ jobs:
             arch: x86_64
             label: Linux x86-64
             artifact: linux-x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            label: Linux ARM64
+            artifact: linux-aarch64
           - os: windows-latest
             arch: AMD64
             label: Windows x86-64
@@ -178,11 +182,17 @@ jobs:
               raise SystemExit("duplicate distribution filenames")
           sdists = [path for path in files if path.name.endswith(".tar.gz")]
           wheels = [path for path in files if path.suffix == ".whl"]
-          if len(sdists) != 1 or len(wheels) != 20:
-              raise SystemExit(f"expected one sdist and 20 wheels, found {len(sdists)} and {len(wheels)}")
+          if len(sdists) != 1 or len(wheels) != 25:
+              raise SystemExit(f"expected one sdist and 25 wheels, found {len(sdists)} and {len(wheels)}")
 
           expected_pythons = {f"cp3{minor}" for minor in range(10, 15)}
-          platforms = {"linux-x86_64": 0, "windows-amd64": 0, "macos-x86_64": 0, "macos-arm64": 0}
+          platforms = {
+              "linux-x86_64": 0,
+              "linux-aarch64": 0,
+              "windows-amd64": 0,
+              "macos-x86_64": 0,
+              "macos-arm64": 0,
+          }
           seen = set()
           rows = []
           for wheel in wheels:
@@ -196,6 +206,8 @@ jobs:
               platform = tag.platform
               if "x86_64" in platform and ("manylinux" in platform or "linux" in platform):
                   family = "linux-x86_64"
+              elif "aarch64" in platform and ("manylinux" in platform or "linux" in platform):
+                  family = "linux-aarch64"
               elif platform == "win_amd64":
                   family = "windows-amd64"
               elif "macosx" in platform and "x86_64" in platform:
@@ -268,6 +280,8 @@ jobs:
         include:
           - os: ubuntu-latest
             label: Linux x86-64
+          - os: ubuntu-24.04-arm
+            label: Linux ARM64
           - os: windows-latest
             label: Windows x86-64
           - os: macos-15-intel

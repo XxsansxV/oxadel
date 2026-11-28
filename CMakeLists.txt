@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 
 add_library(oxadel
     src/oxadel_core.cpp
+    src/oxadel_crc.cpp
     src/oxadel_color.cpp
     src/oxadel_wavelet.cpp
     src/oxadel_entropy.cpp
@@ -79,9 +80,15 @@ elseif(NOT EMSCRIPTEN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64|arm64)
     if(NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         check_cxx_compiler_flag("-march=armv8-a+crc" WIMF_COMPILER_HAS_ARM_CRC)
         if(WIMF_COMPILER_HAS_ARM_CRC)
-            set_source_files_properties(src/v2_simd_crc.cpp PROPERTIES
+            set_source_files_properties(src/v2_simd_crc.cpp src/oxadel_crc.cpp PROPERTIES
                 COMPILE_OPTIONS "-march=armv8-a+crc")
         endif()
+    endif()
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    check_cxx_compiler_flag("-ffp-contract=off" OXADEL_COMPILER_HAS_FP_CONTRACT_OFF)
+    if(OXADEL_COMPILER_HAS_FP_CONTRACT_OFF)
+        set_property(SOURCE src/oxadel_wavelet.cpp APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
     endif()
 endif()
 if(WIN32)

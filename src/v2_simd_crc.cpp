@@ -22,6 +22,14 @@
 #ifndef HWCAP_CRC32
 #define HWCAP_CRC32 (1u << 7)
 #endif
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifndef PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE
+#define PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE 31
+#endif
 #endif
 
 #if defined(__ARM_FEATURE_CRC32)
@@ -56,6 +64,8 @@ bool supported() noexcept {
 #if defined(__linux__)
     // HWCAP_CRC32 (AT_HWCAP bit 7) reports kernel + CPU support.
     return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+#elif defined(_WIN32)
+    return IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE) != 0;
 #else
     // Apple silicon and every other toolchain that predefines the macro
     // guarantee it as part of the target baseline.

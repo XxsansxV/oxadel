@@ -8,6 +8,11 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define OXADEL_NEON 1
+#endif
+
 namespace oxadel::color {
 
 // ============================================================================
@@ -18,7 +23,44 @@ void rgb_to_ycocg_r(const uint8_t* rgb, size_t num_pixels, uint8_t channels,
                     int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane, uint8_t* alpha_plane) {
     if (!rgb || !y_plane || !co_plane || !cg_plane) return;
 
-    for (size_t i = 0; i < num_pixels; ++i) {
+    size_t i = 0;
+#if defined(OXADEL_NEON)
+    if (channels == 3 || channels == 4) {
+        auto lift8 = [](uint8x8_t r8, uint8x8_t g8, uint8x8_t b8,
+                        int16_t* yd, int16_t* cod, int16_t* cgd) {
+            const int16x8_t r = vreinterpretq_s16_u16(vmovl_u8(r8));
+            const int16x8_t g = vreinterpretq_s16_u16(vmovl_u8(g8));
+            const int16x8_t b = vreinterpretq_s16_u16(vmovl_u8(b8));
+            const int16x8_t co = vsubq_s16(r, b);
+            const int16x8_t tmp = vaddq_s16(b, vshrq_n_s16(co, 1));
+            const int16x8_t cg = vsubq_s16(g, tmp);
+            const int16x8_t y = vaddq_s16(tmp, vshrq_n_s16(cg, 1));
+            vst1q_s16(yd, y);
+            vst1q_s16(cod, co);
+            vst1q_s16(cgd, cg);
+        };
+        if (channels == 3) {
+            for (; i + 16 <= num_pixels; i += 16) {
+                const uint8x16x3_t px = vld3q_u8(rgb + i * 3);
+                lift8(vget_low_u8(px.val[0]), vget_low_u8(px.val[1]), vget_low_u8(px.val[2]),
+                      y_plane + i, co_plane + i, cg_plane + i);
+                lift8(vget_high_u8(px.val[0]), vget_high_u8(px.val[1]), vget_high_u8(px.val[2]),
+                      y_plane + i + 8, co_plane + i + 8, cg_plane + i + 8);
+            }
+        } else {
+            for (; i + 16 <= num_pixels; i += 16) {
+                const uint8x16x4_t px = vld4q_u8(rgb + i * 4);
+                lift8(vget_low_u8(px.val[0]), vget_low_u8(px.val[1]), vget_low_u8(px.val[2]),
+                      y_plane + i, co_plane + i, cg_plane + i);
+                lift8(vget_high_u8(px.val[0]), vget_high_u8(px.val[1]), vget_high_u8(px.val[2]),
+                      y_plane + i + 8, co_plane + i + 8, cg_plane + i + 8);
+                if (alpha_plane) vst1q_u8(alpha_plane + i, px.val[3]);
+            }
+        }
+    }
+#endif
+
+    for (; i < num_pixels; ++i) {
         const size_t src_idx = i * channels;
         const int16_t r = rgb[src_idx];
         const int16_t g = rgb[src_idx + 1];
@@ -48,7 +90,50 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
                     const uint8_t* alpha_plane, size_t num_pixels, uint8_t channels, uint8_t* rgb) {
     if (!rgb || !y_plane || !co_plane || !cg_plane) return;
 
-    for (size_t i = 0; i < num_pixels; ++i) {
+    size_t i = 0;
+#if defined(OXADEL_NEON)
+    if (channels == 3 || (channels == 4 && alpha_plane != nullptr)) {
+        auto inv8 = [](const int16_t* ys, const int16_t* cos, const int16_t* cgs,
+                       uint8x8_t& r8, uint8x8_t& g8, uint8x8_t& b8) {
+            const int16x8_t y = vld1q_s16(ys);
+            const int16x8_t co = vld1q_s16(cos);
+            const int16x8_t cg = vld1q_s16(cgs);
+            const int16x8_t tmp = vsubq_s16(y, vshrq_n_s16(cg, 1));
+            const int16x8_t g = vaddq_s16(cg, tmp);
+            const int16x8_t b = vsubq_s16(tmp, vshrq_n_s16(co, 1));
+            const int16x8_t r = vaddq_s16(b, co);
+            r8 = vqmovun_s16(r);
+            g8 = vqmovun_s16(g);
+            b8 = vqmovun_s16(b);
+        };
+        if (channels == 3) {
+            for (; i + 16 <= num_pixels; i += 16) {
+                uint8x8_t r0, g0, b0, r1, g1, b1;
+                inv8(y_plane + i, co_plane + i, cg_plane + i, r0, g0, b0);
+                inv8(y_plane + i + 8, co_plane + i + 8, cg_plane + i + 8, r1, g1, b1);
+                uint8x16x3_t out;
+                out.val[0] = vcombine_u8(r0, r1);
+                out.val[1] = vcombine_u8(g0, g1);
+                out.val[2] = vcombine_u8(b0, b1);
+                vst3q_u8(rgb + i * 3, out);
+            }
+        } else {
+            for (; i + 16 <= num_pixels; i += 16) {
+                uint8x8_t r0, g0, b0, r1, g1, b1;
+                inv8(y_plane + i, co_plane + i, cg_plane + i, r0, g0, b0);
+                inv8(y_plane + i + 8, co_plane + i + 8, cg_plane + i + 8, r1, g1, b1);
+                uint8x16x4_t out;
+                out.val[0] = vcombine_u8(r0, r1);
+                out.val[1] = vcombine_u8(g0, g1);
+                out.val[2] = vcombine_u8(b0, b1);
+                out.val[3] = vld1q_u8(alpha_plane + i);
+                vst4q_u8(rgb + i * 4, out);
+            }
+        }
+    }
+#endif
+
+    for (; i < num_pixels; ++i) {
         const int16_t y  = y_plane[i];
         const int16_t co = co_plane[i];
         const int16_t cg = cg_plane[i];
@@ -186,7 +271,86 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
         float* crd = cr_sub + static_cast<size_t>(cy) * cw;
 
         const uint32_t full_cx = width / 2;
-        for (uint32_t cx = 0; cx < full_cx; ++cx) {
+        uint32_t cx = 0;
+#if defined(OXADEL_NEON)
+        if (channels == 3 || channels == 4) {
+            const float32x4_t v_yr = vdupq_n_f32(0.299000f);
+            const float32x4_t v_yg = vdupq_n_f32(0.587000f);
+            const float32x4_t v_yb = vdupq_n_f32(0.114000f);
+            const float32x4_t v_128 = vdupq_n_f32(128.0f);
+            const float32x4_t v_qtr = vdupq_n_f32(0.25f);
+            const float32x4_t v_cbr = vdupq_n_f32(-0.168736f);
+            const float32x4_t v_cbg = vdupq_n_f32(-0.331264f);
+            const float32x4_t v_cbb = vdupq_n_f32(0.500000f);
+            const float32x4_t v_crr = vdupq_n_f32(0.500000f);
+            const float32x4_t v_crg = vdupq_n_f32(-0.418688f);
+            const float32x4_t v_crb = vdupq_n_f32(-0.081312f);
+
+            auto emit_y16 = [&](uint8x16_t r8, uint8x16_t g8, uint8x16_t b8, float* dst) {
+                const uint16x8_t r_lo = vmovl_u8(vget_low_u8(r8));
+                const uint16x8_t g_lo = vmovl_u8(vget_low_u8(g8));
+                const uint16x8_t b_lo = vmovl_u8(vget_low_u8(b8));
+                const uint16x8_t r_hi = vmovl_u8(vget_high_u8(r8));
+                const uint16x8_t g_hi = vmovl_u8(vget_high_u8(g8));
+                const uint16x8_t b_hi = vmovl_u8(vget_high_u8(b8));
+
+                auto emit4 = [&](uint16x4_t rv, uint16x4_t gv, uint16x4_t bv, float* out) {
+                    const float32x4_t rf = vcvtq_f32_u32(vmovl_u16(rv));
+                    const float32x4_t gf = vcvtq_f32_u32(vmovl_u16(gv));
+                    const float32x4_t bf = vcvtq_f32_u32(vmovl_u16(bv));
+                    float32x4_t yv = vaddq_f32(vmulq_f32(v_yr, rf), vmulq_f32(v_yg, gf));
+                    yv = vsubq_f32(vaddq_f32(yv, vmulq_f32(v_yb, bf)), v_128);
+                    vst1q_f32(out, yv);
+                };
+                emit4(vget_low_u16(r_lo), vget_low_u16(g_lo), vget_low_u16(b_lo), dst);
+                emit4(vget_high_u16(r_lo), vget_high_u16(g_lo), vget_high_u16(b_lo), dst + 4);
+                emit4(vget_low_u16(r_hi), vget_low_u16(g_hi), vget_low_u16(b_hi), dst + 8);
+                emit4(vget_high_u16(r_hi), vget_high_u16(g_hi), vget_high_u16(b_hi), dst + 12);
+            };
+
+            auto emit_c4 = [&](uint16x4_t rs, uint16x4_t gs, uint16x4_t bs, float* cb_out, float* cr_out) {
+                const float32x4_t rf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(rs)));
+                const float32x4_t gf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(gs)));
+                const float32x4_t bf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(bs)));
+                const float32x4_t cbv = vaddq_f32(vaddq_f32(vmulq_f32(v_cbr, rf), vmulq_f32(v_cbg, gf)),
+                                                  vmulq_f32(v_cbb, bf));
+                const float32x4_t crv = vaddq_f32(vaddq_f32(vmulq_f32(v_crr, rf), vmulq_f32(v_crg, gf)),
+                                                  vmulq_f32(v_crb, bf));
+                vst1q_f32(cb_out, cbv);
+                vst1q_f32(cr_out, crv);
+            };
+
+            for (; cx + 8 <= full_cx; cx += 8) {
+                const uint32_t x0 = cx * 2;
+                const size_t p0 = static_cast<size_t>(x0) * channels;
+                uint8x16_t r0, g0, b0, r1, g1, b1;
+                if (channels == 3) {
+                    const uint8x16x3_t px0 = vld3q_u8(src0 + p0);
+                    const uint8x16x3_t px1 = vld3q_u8(src1 + p0);
+                    r0 = px0.val[0]; g0 = px0.val[1]; b0 = px0.val[2];
+                    r1 = px1.val[0]; g1 = px1.val[1]; b1 = px1.val[2];
+                } else {
+                    const uint8x16x4_t px0 = vld4q_u8(src0 + p0);
+                    const uint8x16x4_t px1 = vld4q_u8(src1 + p0);
+                    r0 = px0.val[0]; g0 = px0.val[1]; b0 = px0.val[2];
+                    r1 = px1.val[0]; g1 = px1.val[1]; b1 = px1.val[2];
+                    if (ad0) {
+                        vst1q_u8(ad0 + x0, px0.val[3]);
+                        if (has_y1) vst1q_u8(ad1 + x0, px1.val[3]);
+                    }
+                }
+                emit_y16(r0, g0, b0, yd0 + x0);
+                if (has_y1) emit_y16(r1, g1, b1, yd1 + x0);
+
+                const uint16x8_t rsum = vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1));
+                const uint16x8_t gsum = vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1));
+                const uint16x8_t bsum = vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1));
+                emit_c4(vget_low_u16(rsum), vget_low_u16(gsum), vget_low_u16(bsum), cbd + cx, crd + cx);
+                emit_c4(vget_high_u16(rsum), vget_high_u16(gsum), vget_high_u16(bsum), cbd + cx + 4, crd + cx + 4);
+            }
+        }
+#endif
+        for (; cx < full_cx; ++cx) {
             const uint32_t x0 = cx * 2;
             const size_t p0 = static_cast<size_t>(x0) * channels;
             const size_t p1 = p0 + channels;
@@ -275,7 +439,88 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
 
         // Branchless paired interior: (c = 2*cx + 1, c + 1 = 2*cx + 2)
         const uint32_t max_cx = (width >= 3) ? ((width - 1) / 2) : 0;
-        for (uint32_t cx = 0; cx < max_cx; ++cx) {
+        uint32_t cx = 0;
+#if defined(OXADEL_NEON)
+        if ((channels == 3 || (channels == 4 && a_row != nullptr)) && cw > 1) {
+            const uint32_t neon_cx_end = std::min(max_cx, cw - 1);
+            const uint16x8_t v_three = vdupq_n_u16(3);
+            const uint16x8_t v_eight = vdupq_n_u16(8);
+            const int32x4_t v_128 = vdupq_n_s32(128);
+            const int32x4_t v_half = vdupq_n_s32(32768);
+            const int32x4_t v_cr_r = vdupq_n_s32(91881);
+            const int32x4_t v_cb_g = vdupq_n_s32(-22554);
+            const int32x4_t v_cr_g = vdupq_n_s32(-46802);
+            const int32x4_t v_cb_b = vdupq_n_s32(116130);
+
+            auto upsample16 = [&](const uint8_t* nr, const uint8_t* fr) -> uint8x16_t {
+                const uint16x8_t nr0 = vmovl_u8(vld1_u8(nr));
+                const uint16x8_t nr1 = vmovl_u8(vld1_u8(nr + 1));
+                const uint16x8_t fr0 = vmovl_u8(vld1_u8(fr));
+                const uint16x8_t fr1 = vmovl_u8(vld1_u8(fr + 1));
+                const uint16x8_t v0 = vmlaq_u16(fr0, nr0, v_three);
+                const uint16x8_t v1 = vmlaq_u16(fr1, nr1, v_three);
+                const uint8x8_t odd  = vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v1, v0, v_three), v_eight), 4));
+                const uint8x8_t even = vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v0, v1, v_three), v_eight), 4));
+                const uint8x8x2_t zipped = vzip_u8(odd, even);
+                return vcombine_u8(zipped.val[0], zipped.val[1]);
+            };
+
+            auto convert8 = [&](uint8x8_t y8, uint8x8_t cb8, uint8x8_t cr8,
+                                uint8x8_t& r8, uint8x8_t& g8, uint8x8_t& b8) {
+                const uint16x8_t y16  = vmovl_u8(y8);
+                const uint16x8_t cb16 = vmovl_u8(cb8);
+                const uint16x8_t cr16 = vmovl_u8(cr8);
+
+                auto cvt4 = [&](uint16x4_t y4, uint16x4_t cb4, uint16x4_t cr4,
+                                int16x4_t& r4, int16x4_t& g4, int16x4_t& b4) {
+                    const int32x4_t c = vshlq_n_s32(vreinterpretq_s32_u32(vmovl_u16(y4)), 16);
+                    const int32x4_t d = vsubq_s32(vreinterpretq_s32_u32(vmovl_u16(cb4)), v_128);
+                    const int32x4_t e = vsubq_s32(vreinterpretq_s32_u32(vmovl_u16(cr4)), v_128);
+                    const int32x4_t base = vaddq_s32(c, v_half);
+                    const int32x4_t ir = vshrq_n_s32(vmlaq_s32(base, v_cr_r, e), 16);
+                    const int32x4_t ig = vshrq_n_s32(vmlaq_s32(vmlaq_s32(base, v_cb_g, d), v_cr_g, e), 16);
+                    const int32x4_t ib = vshrq_n_s32(vmlaq_s32(base, v_cb_b, d), 16);
+                    r4 = vqmovn_s32(ir);
+                    g4 = vqmovn_s32(ig);
+                    b4 = vqmovn_s32(ib);
+                };
+
+                int16x4_t rlo, glo, blo, rhi, ghi, bhi;
+                cvt4(vget_low_u16(y16), vget_low_u16(cb16), vget_low_u16(cr16), rlo, glo, blo);
+                cvt4(vget_high_u16(y16), vget_high_u16(cb16), vget_high_u16(cr16), rhi, ghi, bhi);
+                r8 = vqmovun_s16(vcombine_s16(rlo, rhi));
+                g8 = vqmovun_s16(vcombine_s16(glo, ghi));
+                b8 = vqmovun_s16(vcombine_s16(blo, bhi));
+            };
+
+            for (; cx + 8 <= neon_cx_end; cx += 8) {
+                const uint32_t c1 = cx * 2 + 1;
+                const uint8x16_t cb16 = upsample16(cb_nr + cx, cb_fr + cx);
+                const uint8x16_t cr16 = upsample16(cr_nr + cx, cr_fr + cx);
+                const uint8x16_t y16  = vld1q_u8(y_row + c1);
+
+                uint8x8_t r0, g0, b0, r1, g1, b1;
+                convert8(vget_low_u8(y16), vget_low_u8(cb16), vget_low_u8(cr16), r0, g0, b0);
+                convert8(vget_high_u8(y16), vget_high_u8(cb16), vget_high_u8(cr16), r1, g1, b1);
+
+                if (channels == 3) {
+                    uint8x16x3_t out;
+                    out.val[0] = vcombine_u8(r0, r1);
+                    out.val[1] = vcombine_u8(g0, g1);
+                    out.val[2] = vcombine_u8(b0, b1);
+                    vst3q_u8(row_dst + static_cast<size_t>(c1) * 3, out);
+                } else {
+                    uint8x16x4_t out;
+                    out.val[0] = vcombine_u8(r0, r1);
+                    out.val[1] = vcombine_u8(g0, g1);
+                    out.val[2] = vcombine_u8(b0, b1);
+                    out.val[3] = vld1q_u8(a_row + c1);
+                    vst4q_u8(row_dst + static_cast<size_t>(c1) * 4, out);
+                }
+            }
+        }
+#endif
+        for (; cx < max_cx; ++cx) {
             const uint32_t c1 = cx * 2 + 1;
             const uint32_t c2 = c1 + 1;
             const uint32_t cx_next = (cx + 1 < cw) ? (cx + 1) : cx;

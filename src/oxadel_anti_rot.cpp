@@ -10,6 +10,11 @@
 #include <cstring>
 #include <mutex>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define OXADEL_NEON 1
+#endif
+
 namespace oxadel::anti_rot {
 
 namespace {
@@ -49,6 +54,36 @@ inline uint8_t get_coeff(uint32_t j) {
     return gf_exp[j % 255];
 }
 
+void gf_accumulate_parity(uint8_t* p0, uint8_t* p1, const uint8_t* src, size_t len, uint8_t coeff) {
+    size_t b = 0;
+#if defined(OXADEL_NEON)
+    if (len >= 16) {
+        uint8_t lo_tbl[16];
+        uint8_t hi_tbl[16];
+        for (int i = 0; i < 16; ++i) {
+            lo_tbl[i] = gf_mul(coeff, static_cast<uint8_t>(i));
+            hi_tbl[i] = gf_mul(coeff, static_cast<uint8_t>(i << 4));
+        }
+        const uint8x16_t t_lo = vld1q_u8(lo_tbl);
+        const uint8x16_t t_hi = vld1q_u8(hi_tbl);
+        const uint8x16_t mask = vdupq_n_u8(0x0F);
+
+        for (; b + 16 <= len; b += 16) {
+            const uint8x16_t v = vld1q_u8(src + b);
+            vst1q_u8(p0 + b, veorq_u8(vld1q_u8(p0 + b), v));
+            const uint8x16_t prod = veorq_u8(
+                vqtbl1q_u8(t_lo, vandq_u8(v, mask)),
+                vqtbl1q_u8(t_hi, vshrq_n_u8(v, 4)));
+            vst1q_u8(p1 + b, veorq_u8(vld1q_u8(p1 + b), prod));
+        }
+    }
+#endif
+    for (; b < len; ++b) {
+        p0[b] ^= src[b];
+        p1[b] ^= gf_mul(coeff, src[b]);
+    }
+}
+
 } // namespace
 
 std::vector<uint8_t> generate_parity_block(const std::vector<std::vector<uint8_t>>& payloads) {
@@ -85,10 +120,7 @@ std::vector<uint8_t> generate_parity_block(const std::vector<std::vector<uint8_t
         for (uint32_t j = 0; j < count; ++j) {
             const auto& pl = payloads[start_idx + j];
             const uint8_t coeff = get_coeff(j);
-            for (size_t b = 0; b < pl.size(); ++b) {
-                p0[b] ^= pl[b];
-                p1[b] ^= gf_mul(coeff, pl[b]);
-            }
+            gf_accumulate_parity(p0.data(), p1.data(), pl.data(), pl.size(), coeff);
         }
 
         out.insert(out.end(), p0.begin(), p0.end());

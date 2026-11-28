@@ -17,7 +17,15 @@ _pkg_dir = Path(__file__).resolve().parent
 _lib_paths = []
 if os.environ.get("OXADEL_LIB_PATH"):
     _lib_paths.append(Path(os.environ["OXADEL_LIB_PATH"]))
-for _base in (_root_dir, _pkg_dir, _root_dir / "cmake-build", _root_dir / "build", Path("/usr/local/lib"), Path("/usr/lib")):
+for _base in (
+    _root_dir,
+    _pkg_dir,
+    _root_dir / "cmake-build",
+    _root_dir / "build",
+    Path("/opt/homebrew/lib"),
+    Path("/usr/local/lib"),
+    Path("/usr/lib"),
+):
     for _name in _lib_names:
         _lib_paths.append(_base / _name)
 

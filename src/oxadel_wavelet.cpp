@@ -9,6 +9,11 @@
 #include <cstring>
 #include <stdexcept>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define OXADEL_NEON 1
+#endif
+
 namespace oxadel::wavelet {
 
 namespace {
@@ -88,50 +93,82 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     const size_t n_even = (len + 1) / 2;
     const size_t n_odd  = len / 2;
 
-    for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[2 * n];
-    for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[2 * n + 1];
-
-    // 1. Predict 1
-    for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-        scratch_d[n] += kAlphaF * (scratch_s[n] + scratch_s[n + 1]);
+    size_t n = 0;
+#if defined(OXADEL_NEON)
+    for (; n + 4 <= n_odd; n += 4) {
+        const float32x4x2_t pair = vld2q_f32(line + 2 * n);
+        vst1q_f32(scratch_s + n, pair.val[0]);
+        vst1q_f32(scratch_d + n, pair.val[1]);
     }
-    if (n_odd > 0 && n_odd == n_even) {
-        scratch_d[n_odd - 1] += kAlphaF * (2.0f * scratch_s[n_even - 1]);
-    }
+#endif
+    for (size_t i = n; i < n_even; ++i) scratch_s[i] = line[2 * i];
+    for (size_t i = n; i < n_odd; ++i)  scratch_d[i] = line[2 * i + 1];
 
-    // 2. Update 1
-    if (n_odd > 0) {
-        scratch_s[0] += kBetaF * (2.0f * scratch_d[0]);
-        for (size_t n = 1; n < n_odd; ++n) {
-            scratch_s[n] += kBetaF * (scratch_d[n - 1] + scratch_d[n]);
+    auto pred_1d = [&](float coeff) {
+        const size_t limit = (n_even > 0) ? std::min(n_even - 1, n_odd) : 0;
+        size_t i = 0;
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        for (; i + 4 <= limit; i += 4) {
+            const float32x4_t d  = vld1q_f32(scratch_d + i);
+            const float32x4_t s0 = vld1q_f32(scratch_s + i);
+            const float32x4_t s1 = vld1q_f32(scratch_s + i + 1);
+            vst1q_f32(scratch_d + i, vaddq_f32(d, vmulq_f32(vc, vaddq_f32(s0, s1))));
+        }
+#endif
+        for (; i < limit; ++i) {
+            scratch_d[i] += coeff * (scratch_s[i] + scratch_s[i + 1]);
+        }
+        if (n_odd > 0 && n_odd == n_even) {
+            scratch_d[n_odd - 1] += coeff * (2.0f * scratch_s[n_even - 1]);
+        }
+    };
+
+    auto upd_1d = [&](float coeff) {
+        if (n_odd == 0) return;
+        scratch_s[0] += coeff * (2.0f * scratch_d[0]);
+        size_t i = 1;
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        for (; i + 4 <= n_odd; i += 4) {
+            const float32x4_t s  = vld1q_f32(scratch_s + i);
+            const float32x4_t d0 = vld1q_f32(scratch_d + i - 1);
+            const float32x4_t d1 = vld1q_f32(scratch_d + i);
+            vst1q_f32(scratch_s + i, vaddq_f32(s, vmulq_f32(vc, vaddq_f32(d0, d1))));
+        }
+#endif
+        for (; i < n_odd; ++i) {
+            scratch_s[i] += coeff * (scratch_d[i - 1] + scratch_d[i]);
         }
         if (n_even > n_odd) {
-            scratch_s[n_even - 1] += kBetaF * (2.0f * scratch_d[n_odd - 1]);
+            scratch_s[n_even - 1] += coeff * (2.0f * scratch_d[n_odd - 1]);
         }
-    }
+    };
 
-    // 3. Predict 2
-    for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-        scratch_d[n] += kGammaF * (scratch_s[n] + scratch_s[n + 1]);
-    }
-    if (n_odd > 0 && n_odd == n_even) {
-        scratch_d[n_odd - 1] += kGammaF * (2.0f * scratch_s[n_even - 1]);
-    }
-
-    // 4. Update 2
-    if (n_odd > 0) {
-        scratch_s[0] += kDeltaF * (2.0f * scratch_d[0]);
-        for (size_t n = 1; n < n_odd; ++n) {
-            scratch_s[n] += kDeltaF * (scratch_d[n - 1] + scratch_d[n]);
-        }
-        if (n_even > n_odd) {
-            scratch_s[n_even - 1] += kDeltaF * (2.0f * scratch_d[n_odd - 1]);
-        }
-    }
+    // 1..4. Predict/Update lifting steps
+    pred_1d(kAlphaF);
+    upd_1d(kBetaF);
+    pred_1d(kGammaF);
+    upd_1d(kDeltaF);
 
     // 5. Scale & pack
-    for (size_t n = 0; n < n_even; ++n) line[n] = scratch_s[n] * kKF;
-    for (size_t n = 0; n < n_odd; ++n)  line[n_even + n] = scratch_d[n] * kIKF;
+    size_t i = 0;
+#if defined(OXADEL_NEON)
+    const float32x4_t vk = vdupq_n_f32(kKF);
+    for (; i + 4 <= n_even; i += 4) {
+        vst1q_f32(line + i, vmulq_f32(vld1q_f32(scratch_s + i), vk));
+    }
+#endif
+    for (; i < n_even; ++i) line[i] = scratch_s[i] * kKF;
+
+    i = 0;
+#if defined(OXADEL_NEON)
+    const float32x4_t vik = vdupq_n_f32(kIKF);
+    for (; i + 4 <= n_odd; i += 4) {
+        vst1q_f32(line + n_even + i, vmulq_f32(vld1q_f32(scratch_d + i), vik));
+    }
+#endif
+    for (; i < n_odd; ++i) line[n_even + i] = scratch_d[i] * kIKF;
 }
 
 void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scratch_d) {
@@ -140,53 +177,86 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     const size_t n_odd  = len / 2;
 
     // 1. Unscale
-    for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[n] * kIKF;
-    for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[n_even + n] * kKF;
+    size_t i = 0;
+#if defined(OXADEL_NEON)
+    const float32x4_t vik = vdupq_n_f32(kIKF);
+    for (; i + 4 <= n_even; i += 4) {
+        vst1q_f32(scratch_s + i, vmulq_f32(vld1q_f32(line + i), vik));
+    }
+#endif
+    for (; i < n_even; ++i) scratch_s[i] = line[i] * kIKF;
 
-    // 2. Inv Update 2
-    if (n_odd > 0) {
-        scratch_s[0] -= kDeltaF * (2.0f * scratch_d[0]);
-        for (size_t n = 1; n < n_odd; ++n) {
-            scratch_s[n] -= kDeltaF * (scratch_d[n - 1] + scratch_d[n]);
+    i = 0;
+#if defined(OXADEL_NEON)
+    const float32x4_t vk = vdupq_n_f32(kKF);
+    for (; i + 4 <= n_odd; i += 4) {
+        vst1q_f32(scratch_d + i, vmulq_f32(vld1q_f32(line + n_even + i), vk));
+    }
+#endif
+    for (; i < n_odd; ++i) scratch_d[i] = line[n_even + i] * kKF;
+
+    auto inv_upd_1d = [&](float coeff) {
+        if (n_odd == 0) return;
+        scratch_s[0] -= coeff * (2.0f * scratch_d[0]);
+        size_t j = 1;
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        for (; j + 4 <= n_odd; j += 4) {
+            const float32x4_t s  = vld1q_f32(scratch_s + j);
+            const float32x4_t d0 = vld1q_f32(scratch_d + j - 1);
+            const float32x4_t d1 = vld1q_f32(scratch_d + j);
+            vst1q_f32(scratch_s + j, vsubq_f32(s, vmulq_f32(vc, vaddq_f32(d0, d1))));
+        }
+#endif
+        for (; j < n_odd; ++j) {
+            scratch_s[j] -= coeff * (scratch_d[j - 1] + scratch_d[j]);
         }
         if (n_even > n_odd) {
-            scratch_s[n_even - 1] -= kDeltaF * (2.0f * scratch_d[n_odd - 1]);
+            scratch_s[n_even - 1] -= coeff * (2.0f * scratch_d[n_odd - 1]);
         }
-    }
+    };
 
-    // 3. Inv Predict 2
-    for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-        scratch_d[n] -= kGammaF * (scratch_s[n] + scratch_s[n + 1]);
-    }
-    if (n_odd > 0 && n_odd == n_even) {
-        scratch_d[n_odd - 1] -= kGammaF * (2.0f * scratch_s[n_even - 1]);
-    }
-
-    // 4. Inv Update 1
-    if (n_odd > 0) {
-        scratch_s[0] -= kBetaF * (2.0f * scratch_d[0]);
-        for (size_t n = 1; n < n_odd; ++n) {
-            scratch_s[n] -= kBetaF * (scratch_d[n - 1] + scratch_d[n]);
+    auto inv_pred_1d = [&](float coeff) {
+        const size_t limit = (n_even > 0) ? std::min(n_even - 1, n_odd) : 0;
+        size_t j = 0;
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        for (; j + 4 <= limit; j += 4) {
+            const float32x4_t d  = vld1q_f32(scratch_d + j);
+            const float32x4_t s0 = vld1q_f32(scratch_s + j);
+            const float32x4_t s1 = vld1q_f32(scratch_s + j + 1);
+            vst1q_f32(scratch_d + j, vsubq_f32(d, vmulq_f32(vc, vaddq_f32(s0, s1))));
         }
-        if (n_even > n_odd) {
-            scratch_s[n_even - 1] -= kBetaF * (2.0f * scratch_d[n_odd - 1]);
+#endif
+        for (; j < limit; ++j) {
+            scratch_d[j] -= coeff * (scratch_s[j] + scratch_s[j + 1]);
         }
-    }
+        if (n_odd > 0 && n_odd == n_even) {
+            scratch_d[n_odd - 1] -= coeff * (2.0f * scratch_s[n_even - 1]);
+        }
+    };
 
-    // 5. Inv Predict 1
-    for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-        scratch_d[n] -= kAlphaF * (scratch_s[n] + scratch_s[n + 1]);
-    }
-    if (n_odd > 0 && n_odd == n_even) {
-        scratch_d[n_odd - 1] -= kAlphaF * (2.0f * scratch_s[n_even - 1]);
-    }
+    // 2..5. Inverse lifting steps
+    inv_upd_1d(kDeltaF);
+    inv_pred_1d(kGammaF);
+    inv_upd_1d(kBetaF);
+    inv_pred_1d(kAlphaF);
 
     // Recombine
-    for (size_t n = 0; n < n_even; ++n) line[2 * n] = scratch_s[n];
-    for (size_t n = 0; n < n_odd; ++n)  line[2 * n + 1] = scratch_d[n];
+    size_t n = 0;
+#if defined(OXADEL_NEON)
+    for (; n + 4 <= n_odd; n += 4) {
+        float32x4x2_t pair;
+        pair.val[0] = vld1q_f32(scratch_s + n);
+        pair.val[1] = vld1q_f32(scratch_d + n);
+        vst2q_f32(line + 2 * n, pair);
+    }
+#endif
+    for (size_t j = n; j < n_even; ++j) line[2 * j] = scratch_s[j];
+    for (size_t j = n; j < n_odd; ++j)  line[2 * j + 1] = scratch_d[j];
 }
 
-// 8-column SIMD-friendly vertical CDF 9/7 lifting (contiguous 8-float inner loops -> auto-vectorizes to AVX2/NEON)
+// 8-column SIMD-friendly vertical CDF 9/7 lifting (explicit NEON on AArch64; auto-vectorizes on AVX2/SSE)
 void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
                              float* scratch_s8, float* scratch_d8) {
     if (cur_h <= 1) return;
@@ -200,35 +270,43 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
         std::memcpy(scratch_d8 + n * 8, coefs + static_cast<size_t>(2 * n + 1) * width + x0, 8 * sizeof(float));
     }
 
+    auto add_mul_pair8 = [](float* dst, const float* a, const float* b, float coeff) {
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        vst1q_f32(dst,     vaddq_f32(vld1q_f32(dst),     vmulq_f32(vc, vaddq_f32(vld1q_f32(a),     vld1q_f32(b)))));
+        vst1q_f32(dst + 4, vaddq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
+#else
+        for (int k = 0; k < 8; ++k) dst[k] += coeff * (a[k] + b[k]);
+#endif
+    };
+    auto add_mul_single8 = [](float* dst, const float* a, float coeff) {
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        vst1q_f32(dst,     vaddq_f32(vld1q_f32(dst),     vmulq_f32(vc, vld1q_f32(a))));
+        vst1q_f32(dst + 4, vaddq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vld1q_f32(a + 4))));
+#else
+        for (int k = 0; k < 8; ++k) dst[k] += coeff * a[k];
+#endif
+    };
+
     auto pred_step = [&](float coeff) {
         for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-            float* d = scratch_d8 + n * 8;
-            const float* s0 = scratch_s8 + n * 8;
-            const float* s1 = scratch_s8 + (n + 1) * 8;
-            for (int k = 0; k < 8; ++k) d[k] += coeff * (s0[k] + s1[k]);
+            add_mul_pair8(scratch_d8 + n * 8, scratch_s8 + n * 8, scratch_s8 + (n + 1) * 8, coeff);
         }
         if (n_odd > 0 && n_odd == n_even) {
-            float* d = scratch_d8 + (n_odd - 1) * 8;
-            const float* s = scratch_s8 + (n_even - 1) * 8;
-            const float c2 = 2.0f * coeff;
-            for (int k = 0; k < 8; ++k) d[k] += c2 * s[k];
+            add_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8, 2.0f * coeff);
         }
     };
 
     auto upd_step = [&](float coeff) {
         if (n_odd == 0) return;
         const float c2 = 2.0f * coeff;
-        for (int k = 0; k < 8; ++k) scratch_s8[k] += c2 * scratch_d8[k];
+        add_mul_single8(scratch_s8, scratch_d8, c2);
         for (size_t n = 1; n < n_odd; ++n) {
-            float* s = scratch_s8 + n * 8;
-            const float* d0 = scratch_d8 + (n - 1) * 8;
-            const float* d1 = scratch_d8 + n * 8;
-            for (int k = 0; k < 8; ++k) s[k] += coeff * (d0[k] + d1[k]);
+            add_mul_pair8(scratch_s8 + n * 8, scratch_d8 + (n - 1) * 8, scratch_d8 + n * 8, coeff);
         }
         if (n_even > n_odd) {
-            float* s = scratch_s8 + (n_even - 1) * 8;
-            const float* d = scratch_d8 + (n_odd - 1) * 8;
-            for (int k = 0; k < 8; ++k) s[k] += c2 * d[k];
+            add_mul_single8(scratch_s8 + (n_even - 1) * 8, scratch_d8 + (n_odd - 1) * 8, c2);
         }
     };
 
@@ -237,6 +315,22 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     pred_step(kGammaF);
     upd_step(kDeltaF);
 
+#if defined(OXADEL_NEON)
+    const float32x4_t vk = vdupq_n_f32(kKF);
+    const float32x4_t vik = vdupq_n_f32(kIKF);
+    for (size_t n = 0; n < n_even; ++n) {
+        float* dst = coefs + static_cast<size_t>(n) * width + x0;
+        const float* s = scratch_s8 + n * 8;
+        vst1q_f32(dst,     vmulq_f32(vld1q_f32(s),     vk));
+        vst1q_f32(dst + 4, vmulq_f32(vld1q_f32(s + 4), vk));
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        float* dst = coefs + static_cast<size_t>(n_even + n) * width + x0;
+        const float* d = scratch_d8 + n * 8;
+        vst1q_f32(dst,     vmulq_f32(vld1q_f32(d),     vik));
+        vst1q_f32(dst + 4, vmulq_f32(vld1q_f32(d + 4), vik));
+    }
+#else
     for (size_t n = 0; n < n_even; ++n) {
         float* dst = coefs + static_cast<size_t>(n) * width + x0;
         const float* s = scratch_s8 + n * 8;
@@ -247,6 +341,7 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
         const float* d = scratch_d8 + n * 8;
         for (int k = 0; k < 8; ++k) dst[k] = d[k] * kIKF;
     }
+#endif
 }
 
 void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
@@ -255,6 +350,22 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     const size_t n_even = (cur_h + 1) / 2;
     const size_t n_odd  = cur_h / 2;
 
+#if defined(OXADEL_NEON)
+    const float32x4_t vik = vdupq_n_f32(kIKF);
+    const float32x4_t vk = vdupq_n_f32(kKF);
+    for (size_t n = 0; n < n_even; ++n) {
+        const float* src = coefs + static_cast<size_t>(n) * width + x0;
+        float* s = scratch_s8 + n * 8;
+        vst1q_f32(s,     vmulq_f32(vld1q_f32(src),     vik));
+        vst1q_f32(s + 4, vmulq_f32(vld1q_f32(src + 4), vik));
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        const float* src = coefs + static_cast<size_t>(n_even + n) * width + x0;
+        float* d = scratch_d8 + n * 8;
+        vst1q_f32(d,     vmulq_f32(vld1q_f32(src),     vk));
+        vst1q_f32(d + 4, vmulq_f32(vld1q_f32(src + 4), vk));
+    }
+#else
     for (size_t n = 0; n < n_even; ++n) {
         const float* src = coefs + static_cast<size_t>(n) * width + x0;
         float* s = scratch_s8 + n * 8;
@@ -265,36 +376,45 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
         float* d = scratch_d8 + n * 8;
         for (int k = 0; k < 8; ++k) d[k] = src[k] * kKF;
     }
+#endif
+
+    auto sub_mul_pair8 = [](float* dst, const float* a, const float* b, float coeff) {
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        vst1q_f32(dst,     vsubq_f32(vld1q_f32(dst),     vmulq_f32(vc, vaddq_f32(vld1q_f32(a),     vld1q_f32(b)))));
+        vst1q_f32(dst + 4, vsubq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
+#else
+        for (int k = 0; k < 8; ++k) dst[k] -= coeff * (a[k] + b[k]);
+#endif
+    };
+    auto sub_mul_single8 = [](float* dst, const float* a, float coeff) {
+#if defined(OXADEL_NEON)
+        const float32x4_t vc = vdupq_n_f32(coeff);
+        vst1q_f32(dst,     vsubq_f32(vld1q_f32(dst),     vmulq_f32(vc, vld1q_f32(a))));
+        vst1q_f32(dst + 4, vsubq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vld1q_f32(a + 4))));
+#else
+        for (int k = 0; k < 8; ++k) dst[k] -= coeff * a[k];
+#endif
+    };
 
     auto inv_upd = [&](float coeff) {
         if (n_odd == 0) return;
         const float c2 = 2.0f * coeff;
-        for (int k = 0; k < 8; ++k) scratch_s8[k] -= c2 * scratch_d8[k];
+        sub_mul_single8(scratch_s8, scratch_d8, c2);
         for (size_t n = 1; n < n_odd; ++n) {
-            float* s = scratch_s8 + n * 8;
-            const float* d0 = scratch_d8 + (n - 1) * 8;
-            const float* d1 = scratch_d8 + n * 8;
-            for (int k = 0; k < 8; ++k) s[k] -= coeff * (d0[k] + d1[k]);
+            sub_mul_pair8(scratch_s8 + n * 8, scratch_d8 + (n - 1) * 8, scratch_d8 + n * 8, coeff);
         }
         if (n_even > n_odd) {
-            float* s = scratch_s8 + (n_even - 1) * 8;
-            const float* d = scratch_d8 + (n_odd - 1) * 8;
-            for (int k = 0; k < 8; ++k) s[k] -= c2 * d[k];
+            sub_mul_single8(scratch_s8 + (n_even - 1) * 8, scratch_d8 + (n_odd - 1) * 8, c2);
         }
     };
 
     auto inv_pred = [&](float coeff) {
         for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
-            float* d = scratch_d8 + n * 8;
-            const float* s0 = scratch_s8 + n * 8;
-            const float* s1 = scratch_s8 + (n + 1) * 8;
-            for (int k = 0; k < 8; ++k) d[k] -= coeff * (s0[k] + s1[k]);
+            sub_mul_pair8(scratch_d8 + n * 8, scratch_s8 + n * 8, scratch_s8 + (n + 1) * 8, coeff);
         }
         if (n_odd > 0 && n_odd == n_even) {
-            float* d = scratch_d8 + (n_odd - 1) * 8;
-            const float* s = scratch_s8 + (n_even - 1) * 8;
-            const float c2 = 2.0f * coeff;
-            for (int k = 0; k < 8; ++k) d[k] -= c2 * s[k];
+            sub_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8, 2.0f * coeff);
         }
     };
 

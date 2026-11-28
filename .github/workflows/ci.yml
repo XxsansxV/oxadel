@@ -38,6 +38,8 @@ jobs:
             python: "3.12"
           - os: ubuntu-latest
             python: "3.14"
+          - os: ubuntu-24.04-arm
+            python: "3.12"
           - os: windows-latest
             python: "3.12"
           - os: macos-latest
@@ -51,9 +53,17 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install pytest pybind11 numpy pillow zstandard setuptools wheel
       - run: python setup.py build_ext --inplace
+      - name: Build Oxadel native library for Python tests
+        if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=OFF -DWIMF_BUILD_TOOLS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target oxadel -j
       - name: Verify native extensions
         run: python -c "import wimf.wimf_cpp, wimf.wimf_v2_cpp; assert wimf.runtime_info()['native']"
       - run: python -m pytest wimf/test_core.py wimf/test_v2.py wimf/test_features.py wimf/test_studio.py wimf/test_conformance.py wimf/test_extension_conformance.py wimf/test_pillow_plugin.py wimf/test_transport.py tests/test_integration_assets.py -v --junitxml=test-results.xml
+      - name: Run Oxadel Python tests
+        if: runner.os != 'Windows'
+        run: python -m pytest tests/oxadel/test_oxadel.py tests/oxadel/test_monotonicity.py -v
       - name: Upload test results
         if: ${{ always() && hashFiles('test-results.xml') != '' }}
         uses: actions/upload-artifact@v7
@@ -94,7 +104,7 @@ jobs:
         # macos-15-intel compiles the AVX2 kernels with AppleClang, the only
         # toolchain that rejects '#pragma GCC target' - it guards the exact
         # wheel-build configuration used by the macOS Intel release job.
-        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v7
       - name: Configure MSVC
@@ -136,12 +146,20 @@ jobs:
       - name: Build and test with the system C++ compiler
         if: runner.os != 'Windows'
         run: |
+          ARCH="$(uname -m)"
+          AVX2_DEF=""
+          ARM_CRC_FLAG=""
+          if [ "$ARCH" = "x86_64" ]; then
+            AVX2_DEF="-DWIMF_SIMD_ENABLE_AVX2"
+          elif [ "$ARCH" = "aarch64" ] && [ "$(uname -s)" = "Linux" ]; then
+            ARM_CRC_FLAG="-march=armv8-a+crc"
+          fi
           cc -O2 -Ithird_party/zstd -c third_party/zstd/zstd.c -o zstd.o
-          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -DWIMF_SIMD_ENABLE_AVX2 -Isrc -c src/v2_simd.cpp -o v2_simd.o
+          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation $AVX2_DEF -Isrc -c src/v2_simd.cpp -o v2_simd.o
           c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd.cpp -o v2_simd_scalar.o
-          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -DWIMF_SIMD_ENABLE_AVX2 -Isrc -c src/v2_simd_avx2.cpp -o v2_simd_avx2.o
+          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation $AVX2_DEF -Isrc -c src/v2_simd_avx2.cpp -o v2_simd_avx2.o
           c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd_neon.cpp -o v2_simd_neon.o
-          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd_crc.cpp -o v2_simd_crc.o
+          c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation $ARM_CRC_FLAG -Isrc -c src/v2_simd_crc.cpp -o v2_simd_crc.o
           c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v3_wavelet.cpp -o v3_wavelet.o
           c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v3_core.cpp -o v3_core.o
           c++ -std=c++17 -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc -Ithird_party/zstd -c src/v2_core.cpp -o v2_core.o
@@ -153,11 +171,11 @@ jobs:
           ./v3_core_tests
           echo "### WIM3 native suite" >> $GITHUB_STEP_SUMMARY
           echo "Passed on ${{ matrix.os }}" >> $GITHUB_STEP_SUMMARY
-          c++ -std=c++17 -O2 -Wall -Wextra -DWIMF_SIMD_ENABLE_AVX2 -Isrc tests/cpp/test_v2_simd.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o -o v2_simd_tests
+          c++ -std=c++17 -O2 -Wall -Wextra $AVX2_DEF -Isrc tests/cpp/test_v2_simd.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o -o v2_simd_tests
           ./v2_simd_tests
           c++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/cpp/test_v2_simd.cpp v2_simd_scalar.o v2_simd_neon.o v2_simd_crc.o -o v2_simd_scalar_tests
           ./v2_simd_scalar_tests
-          c++ -std=c++17 -O2 -Wall -Wextra -DWIMF_SIMD_ENABLE_AVX2 -Isrc -Ithird_party/zstd tools/wimf_simd_bench.cpp src/v2_core.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o zstd.o -pthread -o wimf-simd-bench
+          c++ -std=c++17 -O2 -Wall -Wextra $AVX2_DEF -Isrc -Ithird_party/zstd tools/wimf_simd_bench.cpp src/v2_core.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o zstd.o -pthread -o wimf-simd-bench
           ./wimf-simd-bench > simd-bench.md
           cc -std=c11 -O2 -Wall -Wextra -Isrc -c tests/cpp/test_c_api.c -o test_c_api.o
           c++ -std=c++17 -O2 -Wall -Wextra -Isrc -Ithird_party/zstd test_c_api.o src/wimf_c.cpp src/v2_core.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o zstd.o -pthread -o c_api_tests
@@ -280,34 +298,48 @@ jobs:
       - run: python -m twine check dist/*
 
   native-sanitizers:
-    name: Native parser sanitizers
-    runs-on: ubuntu-latest
+    name: Native parser sanitizers / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - name: Build parser mutation test with ASan and UBSan
         run: |
+          ARCH="$(uname -m)"
+          AVX2_DEF=""
+          ARM_CRC_FLAG=""
+          if [ "$ARCH" = "x86_64" ]; then
+            AVX2_DEF="-DWIMF_SIMD_ENABLE_AVX2"
+          elif [ "$ARCH" = "aarch64" ]; then
+            ARM_CRC_FLAG="-march=armv8-a+crc"
+          fi
           cc -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Ithird_party/zstd -c third_party/zstd/zstd.c -o zstd.o
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
-            -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd.cpp -o v2_simd.o
+            -Wall -Wextra -Wno-misleading-indentation $AVX2_DEF -Isrc -c src/v2_simd.cpp -o v2_simd.o
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
-            -Wall -Wextra -DWIMF_SIMD_ENABLE_AVX2 -Isrc -c src/v2_simd_avx2.cpp -o v2_simd_avx2.o
+            -Wall -Wextra $AVX2_DEF -Isrc -c src/v2_simd_avx2.cpp -o v2_simd_avx2.o
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd_neon.cpp -o v2_simd_neon.o
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
-            -Wall -Wextra -Wno-misleading-indentation -Isrc -c src/v2_simd_crc.cpp -o v2_simd_crc.o
+            -Wall -Wextra -Wno-misleading-indentation $ARM_CRC_FLAG -Isrc -c src/v2_simd_crc.cpp -o v2_simd_crc.o
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -Wall -Wextra -Wno-misleading-indentation -Isrc -Ithird_party/zstd \
             tests/cpp/fuzz_v2_parser.cpp src/v2_core.cpp v2_simd.o v2_simd_avx2.o v2_simd_neon.o v2_simd_crc.o zstd.o -pthread -o fuzz_v2_parser
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+            -Wall -Wextra $ARM_CRC_FLAG -Iinclude -Isrc -c src/oxadel_crc.cpp -o oxadel_crc.o
+          c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -Wall -Wextra -Iinclude -Isrc \
             tests/test_abi_matrix.cpp \
-            src/oxadel_core.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp \
+            src/oxadel_core.cpp oxadel_crc.o src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp \
             src/oxadel_anti_rot.cpp src/oxadel_palette.cpp src/oxadel_predictive.cpp src/oxadel_c.cpp \
             -pthread -o oxadel_abi_matrix_asan
           c++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -Wall -Wextra -Iinclude -Isrc \
             tests/cpp/fuzz_oxadel_parser.cpp \
-            src/oxadel_core.cpp src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp \
+            src/oxadel_core.cpp oxadel_crc.o src/oxadel_color.cpp src/oxadel_wavelet.cpp src/oxadel_entropy.cpp \
             src/oxadel_anti_rot.cpp src/oxadel_palette.cpp src/oxadel_predictive.cpp src/oxadel_c.cpp \
             -pthread -o fuzz_oxadel_parser
       - run: ./fuzz_v2_parser && ./oxadel_abi_matrix_asan && ./fuzz_oxadel_parser
