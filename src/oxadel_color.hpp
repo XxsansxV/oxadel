@@ -33,6 +33,9 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
 void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
                      uint8_t* y_plane, uint8_t* cb_sub, uint8_t* cr_sub, uint8_t* alpha_plane = nullptr);
 
+void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
+                         float* y_plane, float* cb_sub, float* cr_sub, uint8_t* alpha_plane = nullptr);
+
 void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_t* cr_sub,
                      const uint8_t* alpha_plane, uint32_t width, uint32_t height, uint8_t channels,
                      uint8_t* rgb, size_t row_stride);

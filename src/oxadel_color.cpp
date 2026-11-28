@@ -163,6 +163,57 @@ void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t
     }
 }
 
+void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
+                         float* y_plane, float* cb_sub, float* cr_sub, uint8_t* alpha_plane) {
+    if (!rgb || !y_plane || !cb_sub || !cr_sub || width == 0 || height == 0) return;
+
+    const uint32_t cw = (width + 1) / 2;
+    const uint32_t ch = (height + 1) / 2;
+
+    std::vector<float> cb_full(static_cast<size_t>(width) * height);
+    std::vector<float> cr_full(static_cast<size_t>(width) * height);
+
+    for (uint32_t r = 0; r < height; ++r) {
+        const uint8_t* row_src = rgb + static_cast<size_t>(r) * row_stride;
+        const size_t row_dst = static_cast<size_t>(r) * width;
+
+        for (uint32_t c = 0; c < width; ++c) {
+            const size_t px_idx = static_cast<size_t>(c) * channels;
+            const float rf = static_cast<float>(row_src[px_idx]);
+            const float gf = static_cast<float>(row_src[px_idx + 1]);
+            const float bf = static_cast<float>(row_src[px_idx + 2]);
+
+            // Exact BT.601 centered around 0 ([-128, 127])
+            y_plane[row_dst + c]  =  0.299000f * rf + 0.587000f * gf + 0.114000f * bf - 128.0f;
+            cb_full[row_dst + c]  = -0.168736f * rf - 0.331264f * gf + 0.500000f * bf;
+            cr_full[row_dst + c]  =  0.500000f * rf - 0.418688f * gf - 0.081312f * bf;
+
+            if (alpha_plane && channels == 4) {
+                alpha_plane[row_dst + c] = row_src[px_idx + 3];
+            }
+        }
+    }
+
+    for (uint32_t cy = 0; cy < ch; ++cy) {
+        const uint32_t y0 = cy * 2;
+        const uint32_t y1 = std::min(y0 + 1, height - 1);
+        const float* cb_r0 = cb_full.data() + static_cast<size_t>(y0) * width;
+        const float* cb_r1 = cb_full.data() + static_cast<size_t>(y1) * width;
+        const float* cr_r0 = cr_full.data() + static_cast<size_t>(y0) * width;
+        const float* cr_r1 = cr_full.data() + static_cast<size_t>(y1) * width;
+
+        for (uint32_t cx = 0; cx < cw; ++cx) {
+            const uint32_t x0 = cx * 2;
+            const uint32_t x1 = std::min(x0 + 1, width - 1);
+
+            cb_sub[static_cast<size_t>(cy) * cw + cx] =
+                0.25f * (cb_r0[x0] + cb_r0[x1] + cb_r1[x0] + cb_r1[x1]);
+            cr_sub[static_cast<size_t>(cy) * cw + cx] =
+                0.25f * (cr_r0[x0] + cr_r0[x1] + cr_r1[x0] + cr_r1[x1]);
+        }
+    }
+}
+
 void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_t* cr_sub,
                      const uint8_t* alpha_plane, uint32_t width, uint32_t height, uint8_t channels,
                      uint8_t* rgb, size_t row_stride) {
@@ -171,35 +222,35 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
     const uint32_t cw = (width + 1) / 2;
     const uint32_t ch = (height + 1) / 2;
 
+    // Fast exact integer 9-3-3-1 triangle upsampling (matched to 2x2 centered chroma)
     for (uint32_t r = 0; r < height; ++r) {
         uint8_t* row_dst = rgb + static_cast<size_t>(r) * row_stride;
         const size_t row_src = static_cast<size_t>(r) * width;
 
-        const float fy = (static_cast<float>(r) - 0.5f) * 0.5f;
-        const int32_t iy0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(fy)), 0, ch - 1);
-        const int32_t iy1 = std::clamp<int32_t>(iy0 + 1, 0, ch - 1);
-        const float wy1 = std::clamp(fy - static_cast<float>(iy0), 0.0f, 1.0f);
-        const float wy0 = 1.0f - wy1;
+        const uint32_t cy_near = r >> 1;
+        const uint32_t cy_far = (r & 1u)
+            ? std::min(cy_near + 1, ch - 1)
+            : (cy_near > 0 ? cy_near - 1 : 0);
+
+        const uint8_t* cb_near_row = cb_sub + static_cast<size_t>(cy_near) * cw;
+        const uint8_t* cb_far_row  = cb_sub + static_cast<size_t>(cy_far) * cw;
+        const uint8_t* cr_near_row = cr_sub + static_cast<size_t>(cy_near) * cw;
+        const uint8_t* cr_far_row  = cr_sub + static_cast<size_t>(cy_far) * cw;
 
         for (uint32_t c = 0; c < width; ++c) {
-            const float fx = (static_cast<float>(c) - 0.5f) * 0.5f;
-            const int32_t ix0 = std::clamp<int32_t>(static_cast<int32_t>(std::floor(fx)), 0, cw - 1);
-            const int32_t ix1 = std::clamp<int32_t>(ix0 + 1, 0, cw - 1);
-            const float wx1 = std::clamp(fx - static_cast<float>(ix0), 0.0f, 1.0f);
-            const float wx0 = 1.0f - wx1;
+            const uint32_t cx_near = c >> 1;
+            const uint32_t cx_far = (c & 1u)
+                ? std::min(cx_near + 1, cw - 1)
+                : (cx_near > 0 ? cx_near - 1 : 0);
 
-            const float cb_interp = wy0 * (wx0 * cb_sub[iy0 * cw + ix0] + wx1 * cb_sub[iy0 * cw + ix1]) +
-                                    wy1 * (wx0 * cb_sub[iy1 * cw + ix0] + wx1 * cb_sub[iy1 * cw + ix1]);
-
-            const float cr_interp = wy0 * (wx0 * cr_sub[iy0 * cw + ix0] + wx1 * cr_sub[iy0 * cw + ix1]) +
-                                    wy1 * (wx0 * cr_sub[iy1 * cw + ix0] + wx1 * cr_sub[iy1 * cw + ix1]);
-
-            const uint8_t y = y_plane[row_src + c];
-            const uint8_t cb = static_cast<uint8_t>(std::clamp(std::round(cb_interp), 0.0f, 255.0f));
-            const uint8_t cr = static_cast<uint8_t>(std::clamp(std::round(cr_interp), 0.0f, 255.0f));
+            const uint32_t cb_val = (9u * cb_near_row[cx_near] + 3u * cb_near_row[cx_far] +
+                                     3u * cb_far_row[cx_near]  + 1u * cb_far_row[cx_far] + 8u) >> 4;
+            const uint32_t cr_val = (9u * cr_near_row[cx_near] + 3u * cr_near_row[cx_far] +
+                                     3u * cr_far_row[cx_near]  + 1u * cr_far_row[cx_far] + 8u) >> 4;
 
             const size_t px_dst = static_cast<size_t>(c) * channels;
-            ycbcr_pixel_to_rgb(y, cb, cr, row_dst[px_dst], row_dst[px_dst + 1], row_dst[px_dst + 2]);
+            ycbcr_pixel_to_rgb(y_plane[row_src + c], static_cast<uint8_t>(cb_val), static_cast<uint8_t>(cr_val),
+                               row_dst[px_dst], row_dst[px_dst + 1], row_dst[px_dst + 2]);
 
             if (alpha_plane && channels == 4) {
                 row_dst[px_dst + 3] = alpha_plane[row_src + c];

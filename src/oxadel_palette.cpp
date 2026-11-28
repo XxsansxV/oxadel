@@ -366,6 +366,9 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
     }
 
     std::vector<uint16_t> k_cands = { target_k };
+    if (target_k < 32 && stats.size() > target_k) {
+        k_cands.push_back(32);
+    }
     if (target_k < 256 && stats.size() > target_k) {
         k_cands.push_back(256);
     }

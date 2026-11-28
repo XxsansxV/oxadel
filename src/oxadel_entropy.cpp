@@ -1,11 +1,10 @@
 /*
- * Oxadel High-Speed Entropy Engine Implementation
+ * Oxadel High-Speed Context-Modeled Entropy Engine Implementation
  */
 
 #include "oxadel_entropy.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -17,40 +16,183 @@ namespace {
 constexpr uint32_t RANS_BYTE_L = 1u << 23;
 constexpr uint32_t SCALE_BITS = 12;
 constexpr uint32_t SCALE = 1u << SCALE_BITS;
+constexpr uint8_t kSymEOB = 24;
+constexpr uint8_t kCodebookTag = static_cast<uint8_t>(kNumContexts);
+
+// Hybrid-uint magnitude table:
+//   sym 0     -> 0 (0 extra bits)
+//   sym 1..23 -> nonzero magnitude + 1 sign bit (covers |v| up to 540,672)
+//   sym 24    -> EOB (end of 4x4 block)
+constexpr uint32_t kSymBase[24] = {
+    0,
+    1, 2, 3, 4,
+    5, 7,
+    9, 13,
+    17, 25,
+    33, 49,
+    65, 97,
+    129, 193,
+    257, 513, 1025, 2049, 4097, 8193, 16385
+};
+
+constexpr uint8_t kSymMagBits[24] = {
+    0,
+    0, 0, 0, 0,
+    1, 1,
+    2, 2,
+    3, 3,
+    4, 4,
+    5, 5,
+    6, 6,
+    8, 9, 10, 11, 12, 13, 19
+};
 
 struct RansSymbol {
     uint16_t start;
     uint16_t freq;
 };
 
+inline int32_t paeth_pred(int32_t a, int32_t b, int32_t c) {
+    const int64_t p = static_cast<int64_t>(a) + b - c;
+    const int64_t pa = std::abs(p - a);
+    const int64_t pb = std::abs(p - b);
+    const int64_t pc = std::abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+}
+
+inline void encode_signed_value(int32_t val, uint8_t ctx, Token& tok) {
+    tok.context = ctx;
+    if (val == 0) {
+        tok.symbol = 0;
+        tok.extra_bits = 0;
+        tok.extra_bits_count = 0;
+        return;
+    }
+
+    const uint8_t sign_bit = (val < 0) ? 1u : 0u;
+    const uint32_t av = (val < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(val))
+                                  : static_cast<uint32_t>(val);
+
+    uint8_t sym = 23;
+    if (av <= 4) {
+        sym = static_cast<uint8_t>(av);
+    } else {
+        for (uint8_t s = 5; s < 23; ++s) {
+            if (av < kSymBase[s + 1]) {
+                sym = s;
+                break;
+            }
+        }
+    }
+
+    const uint8_t mb = kSymMagBits[sym];
+    uint32_t rem = av - kSymBase[sym];
+    const uint32_t max_rem = (1u << mb) - 1u;
+    if (rem > max_rem) rem = max_rem;
+
+    tok.symbol = sym;
+    tok.extra_bits = (rem << 1) | sign_bit;
+    tok.extra_bits_count = static_cast<uint8_t>(mb + 1);
+}
+
+inline int32_t decode_signed_value(uint8_t sym, uint32_t extra) {
+    if (sym == 0) return 0;
+    const uint8_t sign_bit = static_cast<uint8_t>(extra & 1u);
+    const uint32_t rem = extra >> 1;
+    const int32_t av = static_cast<int32_t>(kSymBase[sym] + rem);
+    return sign_bit ? -av : av;
+}
+
+inline const oxadel::wavelet::SubbandRect* find_parent_band(
+    const std::vector<oxadel::wavelet::SubbandRect>& bands,
+    const oxadel::wavelet::SubbandRect& b) {
+    if (b.orientation == 0) return nullptr;
+    for (const auto& cand : bands) {
+        if (cand.orientation == b.orientation && cand.level == b.level + 1) {
+            return &cand;
+        }
+    }
+    return nullptr;
+}
+
+inline uint8_t detail_coef_context(uint8_t channel_index, uint8_t level, uint8_t orientation, uint32_t act) {
+    if (channel_index > 0) {
+        // Chroma / Alpha detail: contexts 17..19
+        return static_cast<uint8_t>(17 + (act == 0 ? 0 : (act <= 2 ? 1 : 2)));
+    }
+    if (orientation == 3) {
+        // Luma HH: contexts 14..16
+        return static_cast<uint8_t>(14 + (act == 0 ? 0 : (act <= 2 ? 1 : 2)));
+    }
+    // Luma HL / LH: 4 activity buckets, split between L2..5 (6..9) and L1 (10..13)
+    const uint8_t bucket = (act == 0) ? 0 : (act <= 2 ? 1 : (act <= 7 ? 2 : 3));
+    return static_cast<uint8_t>((level >= 2 ? 6 : 10) + bucket);
+}
+
+inline uint32_t compute_causal_activity(const int32_t* coefs,
+                                        const oxadel::wavelet::SubbandRect& b,
+                                        const oxadel::wavelet::SubbandRect* parent,
+                                        uint32_t x, uint32_t y) {
+    const size_t stride = b.total_stride;
+    const uint32_t a = (x > 0) ? static_cast<uint32_t>(std::abs(coefs[static_cast<size_t>(b.y + y) * stride + (b.x + x - 1)])) : 0u;
+    const uint32_t u = (y > 0) ? static_cast<uint32_t>(std::abs(coefs[static_cast<size_t>(b.y + y - 1) * stride + (b.x + x)])) : 0u;
+    const uint32_t ul = (x > 0 && y > 0) ? static_cast<uint32_t>(std::abs(coefs[static_cast<size_t>(b.y + y - 1) * stride + (b.x + x - 1)])) : 0u;
+
+    uint32_t p = 0;
+    if (parent && parent->w > 0 && parent->h > 0) {
+        const uint32_t px = std::min(x >> 1, parent->w - 1);
+        const uint32_t py = std::min(y >> 1, parent->h - 1);
+        p = static_cast<uint32_t>(std::abs(coefs[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)]));
+    }
+
+    if (b.orientation == 1) {
+        // HL: strong vertical continuity
+        return (u << 1) + a + (p >> 1);
+    }
+    if (b.orientation == 2) {
+        // LH: strong horizontal continuity
+        return (a << 1) + u + (p >> 1);
+    }
+    // HH: diagonal
+    return a + u + ul + (p >> 1);
+}
+
+inline bool parent_block_is_nonzero(const int32_t* coefs,
+                                    const oxadel::wavelet::SubbandRect* parent,
+                                    uint32_t bx, uint32_t by, uint32_t bw, uint32_t bh) {
+    if (!parent || parent->w == 0 || parent->h == 0) return false;
+    const uint32_t px0 = std::min((bx * 4) >> 1, parent->w - 1);
+    const uint32_t py0 = std::min((by * 4) >> 1, parent->h - 1);
+    const uint32_t px1 = std::min(((bx * 4 + bw - 1) >> 1), parent->w - 1);
+    const uint32_t py1 = std::min(((by * 4 + bh - 1) >> 1), parent->h - 1);
+    for (uint32_t py = py0; py <= py1; ++py) {
+        const int32_t* prow = coefs + static_cast<size_t>(parent->y + py) * parent->total_stride + parent->x;
+        for (uint32_t px = px0; px <= px1; ++px) {
+            if (prow[px] != 0) return true;
+        }
+    }
+    return false;
+}
+
 void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
-                           RansSymbol* symbols, uint8_t* lut) {
+                           RansSymbol* symbols) {
+    std::memset(symbols, 0, sizeof(RansSymbol) * alphabet_size);
     uint64_t total = 0;
     uint32_t non_zero = 0;
     for (uint32_t i = 0; i < alphabet_size; ++i) {
         total += counts[i];
         if (counts[i] > 0) non_zero++;
     }
+    if (total == 0) return;
 
-    if (total == 0) {
-        for (uint32_t i = 0; i < alphabet_size; ++i) {
-            symbols[i].start = static_cast<uint16_t>((i * SCALE) / alphabet_size);
-            symbols[i].freq = static_cast<uint16_t>(((i + 1) * SCALE) / alphabet_size - symbols[i].start);
-        }
-        if (lut) {
-            for (uint32_t i = 0; i < SCALE; ++i) {
-                lut[i] = static_cast<uint8_t>((i * alphabet_size) / SCALE);
-            }
-        }
-        return;
-    }
-
-    std::vector<uint32_t> scaled_freq(alphabet_size, 0);
+    uint32_t scaled[kAlphabetSize] = {0};
     uint32_t current_sum = 0;
     for (uint32_t i = 0; i < alphabet_size; ++i) {
         if (counts[i] == 0) continue;
         uint32_t f = static_cast<uint32_t>((static_cast<uint64_t>(counts[i]) * (SCALE - non_zero)) / total) + 1;
-        scaled_freq[i] = f;
+        scaled[i] = f;
         current_sum += f;
     }
 
@@ -59,451 +201,352 @@ void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
         for (uint32_t i = 0; i < alphabet_size; ++i) {
             if (counts[i] > best_c) { best_c = counts[i]; best_i = i; }
         }
-        scaled_freq[best_i]++;
+        scaled[best_i]++;
         current_sum++;
     }
     while (current_sum > SCALE) {
         uint32_t best_i = 0, best_f = 0;
         for (uint32_t i = 0; i < alphabet_size; ++i) {
-            if (scaled_freq[i] > 1 && scaled_freq[i] > best_f) { best_f = scaled_freq[i]; best_i = i; }
+            if (scaled[i] > 1 && scaled[i] > best_f) { best_f = scaled[i]; best_i = i; }
         }
-        scaled_freq[best_i]--;
+        scaled[best_i]--;
         current_sum--;
     }
 
     uint32_t running_start = 0;
     for (uint32_t i = 0; i < alphabet_size; ++i) {
         symbols[i].start = static_cast<uint16_t>(running_start);
-        symbols[i].freq = static_cast<uint16_t>(scaled_freq[i]);
-        if (lut) {
-            for (uint32_t s = 0; s < scaled_freq[i]; ++s) {
-                lut[running_start + s] = static_cast<uint8_t>(i);
+        symbols[i].freq = static_cast<uint16_t>(scaled[i]);
+        running_start += scaled[i];
+    }
+}
+
+void write_freq_varint(std::vector<uint8_t>& out, uint16_t freq) {
+    if (freq < 128) {
+        out.push_back(static_cast<uint8_t>(freq));
+    } else {
+        out.push_back(static_cast<uint8_t>((freq & 0x7Fu) | 0x80u));
+        out.push_back(static_cast<uint8_t>(freq >> 7));
+    }
+}
+
+bool read_freq_varint(const uint8_t*& p, const uint8_t* end, uint16_t& out_freq) {
+    if (p >= end) return false;
+    const uint8_t b0 = *p++;
+    if ((b0 & 0x80u) == 0) {
+        out_freq = b0;
+        return true;
+    }
+    if (p >= end) return false;
+    const uint8_t b1 = *p++;
+    out_freq = static_cast<uint16_t>((b0 & 0x7Fu) | (static_cast<uint16_t>(b1) << 7));
+    return true;
+}
+
+void serialize_tables(const RansSymbol symbols[kNumContexts][kAlphabetSize], std::vector<uint8_t>& out) {
+    out.push_back(kCodebookTag);
+    for (int c = 0; c < kNumContexts; ++c) {
+        uint8_t n_active = 0;
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            if (symbols[c][s].freq > 0) n_active++;
+        }
+        out.push_back(n_active);
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            if (symbols[c][s].freq > 0) {
+                out.push_back(static_cast<uint8_t>(s));
+                write_freq_varint(out, symbols[c][s].freq);
             }
         }
-        running_start += scaled_freq[i];
     }
 }
 
-inline void encode_token(uint8_t run, int32_t val, Token& tok) {
-    assert(val != 0);
-    assert(run < 16);
-    const uint32_t abs_v = std::abs(val);
-    const uint8_t sign_bit = (val < 0) ? 1 : 0;
+bool deserialize_tables(const uint8_t*& p, const uint8_t* end,
+                        RansSymbol symbols[kNumContexts][kAlphabetSize],
+                        uint8_t lut[kNumContexts][SCALE],
+                        bool ctx_valid[kNumContexts]) {
+    if (p >= end || *p++ != kCodebookTag) return false;
+    for (int c = 0; c < kNumContexts; ++c) {
+        if (p >= end) return false;
+        const uint8_t n_active = *p++;
+        if (n_active > kAlphabetSize) return false;
+        std::memset(symbols[c], 0, sizeof(RansSymbol) * kAlphabetSize);
+        ctx_valid[c] = false;
+        if (n_active == 0) continue;
 
-    if (abs_v == 1) {
-        tok.symbol = 2 + (run << 1) + sign_bit;
-        tok.extra_bits = 0;
-        tok.extra_bits_count = 0;
-        return;
-    }
-    if (abs_v == 2) {
-        tok.symbol = 34 + (run << 1) + sign_bit;
-        tok.extra_bits = 0;
-        tok.extra_bits_count = 0;
-        return;
-    }
-    if (abs_v == 3) {
-        tok.symbol = 66 + (run << 1) + sign_bit;
-        tok.extra_bits = 0;
-        tok.extra_bits_count = 0;
-        return;
-    }
-    if (abs_v == 4) {
-        tok.symbol = 98 + (run << 1) + sign_bit;
-        tok.extra_bits = 0;
-        tok.extra_bits_count = 0;
-        return;
-    }
-
-    // abs_v >= 5 (7 categories fitting within 256 symbols)
-    static const uint32_t cat_base[7] = {5, 7, 11, 27, 59, 123, 251};
-    static const uint8_t cat_bits[7]  = {1, 2,  4,  5,  6,   7,  14};
-
-    uint8_t cat = 6;
-    for (int c = 0; c < 6; ++c) {
-        if (abs_v < cat_base[c + 1]) {
-            cat = c;
-            break;
+        uint32_t running_start = 0;
+        for (uint8_t i = 0; i < n_active; ++i) {
+            if (p >= end) return false;
+            const uint8_t sym = *p++;
+            uint16_t freq = 0;
+            if (!read_freq_varint(p, end, freq)) return false;
+            if (sym >= kAlphabetSize || freq == 0 || symbols[c][sym].freq != 0 ||
+                running_start + freq > SCALE) {
+                return false;
+            }
+            symbols[c][sym].start = static_cast<uint16_t>(running_start);
+            symbols[c][sym].freq = freq;
+            if (lut) {
+                for (uint32_t k = 0; k < freq; ++k) {
+                    lut[c][running_start + k] = sym;
+                }
+            }
+            running_start += freq;
         }
+        if (running_start != SCALE) return false;
+        ctx_valid[c] = true;
     }
-
-    tok.symbol = 130 + run * 7 + cat;
-
-    uint32_t rem = abs_v - cat_base[cat];
-    if (rem > ((1u << cat_bits[cat]) - 1)) rem = (1u << cat_bits[cat]) - 1;
-
-    tok.extra_bits = static_cast<uint16_t>((rem << 1) | sign_bit);
-    tok.extra_bits_count = cat_bits[cat] + 1;
+    return true;
 }
-
-inline int32_t decode_token(uint8_t sym, uint16_t extra) {
-    if (sym == 0) return 0; // EOB
-    if (sym >= 2 && sym < 34) {
-        uint8_t sign_bit = (sym - 2) & 1;
-        return sign_bit ? -1 : 1;
-    }
-    if (sym >= 34 && sym < 66) {
-        uint8_t sign_bit = (sym - 34) & 1;
-        return sign_bit ? -2 : 2;
-    }
-    if (sym >= 66 && sym < 98) {
-        uint8_t sign_bit = (sym - 66) & 1;
-        return sign_bit ? -3 : 3;
-    }
-    if (sym >= 98 && sym < 130) {
-        uint8_t sign_bit = (sym - 98) & 1;
-        return sign_bit ? -4 : 4;
-    }
-
-    static const uint32_t cat_base[7] = {5, 7, 11, 27, 59, 123, 251};
-
-    uint8_t rem_sym = sym - 130;
-    uint8_t cat = rem_sym % 7;
-    uint8_t sign_bit = extra & 1;
-    uint32_t rem = extra >> 1;
-
-    int32_t abs_v = static_cast<int32_t>(cat_base[cat] + rem);
-    return sign_bit ? -abs_v : abs_v;
-}
-
-inline uint8_t get_run(uint8_t sym) {
-    if (sym == 0) return 0;
-    if (sym == 1) return 16; // ZRL
-    if (sym == 242) return 32;
-    if (sym == 243) return 64;
-    if (sym >= 2 && sym < 34) return (sym - 2) >> 1;
-    if (sym >= 34 && sym < 66) return (sym - 34) >> 1;
-    if (sym >= 66 && sym < 98) return (sym - 66) >> 1;
-    if (sym >= 98 && sym < 130) return (sym - 98) >> 1;
-    if (sym >= 130 && sym < 242) return (sym - 130) / 7;
-    return 0;
-}
-
-struct HeaderSym {
-    uint8_t sym;
-    uint16_t freq;
-};
 
 } // namespace
 
-std::vector<Token> tokenize_subbands(const int32_t* coefs,
-                                     const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                                     uint8_t channel_index) {
-    std::vector<Token> tokens;
+void tokenize_channel_subbands(const int32_t* coefs,
+                               const std::vector<oxadel::wavelet::SubbandRect>& bands,
+                               uint8_t channel_index,
+                               std::vector<Token>& out_tokens,
+                               uint32_t counts[kNumContexts][kAlphabetSize],
+                               uint64_t& out_extra_bits) {
+    auto emit = [&](const Token& t) {
+        out_tokens.push_back(t);
+        counts[t.context][t.symbol]++;
+        out_extra_bits += t.extra_bits_count;
+    };
 
     for (const auto& b : bands) {
-        const uint8_t ctx = (b.orientation == 0) ? 0 : (channel_index > 0 ? 3 : (b.orientation == 3 ? 2 : 1));
+        if (b.w == 0 || b.h == 0) continue;
 
-        std::vector<int32_t> sub_coefs(b.w * b.h);
-        for (uint32_t y = 0; y < b.h; ++y) {
-            const int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-            for (uint32_t x = 0; x < b.w; ++x) {
-                sub_coefs[y * b.w + x] = row[x];
+        if (b.orientation == 0) {
+            // LL subband: exact reversible Paeth DPCM + 2 activity contexts (4, 5)
+            std::vector<uint32_t> abs_res(static_cast<size_t>(b.w) * b.h, 0);
+            for (uint32_t y = 0; y < b.h; ++y) {
+                const int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                const int32_t* up_row = (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x) : nullptr;
+                for (uint32_t x = 0; x < b.w; ++x) {
+                    int32_t pred = 0;
+                    if (x > 0 && y > 0) pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
+                    else if (x > 0) pred = row[x - 1];
+                    else if (y > 0) pred = up_row[x];
+
+                    const int32_t res = row[x] - pred;
+                    const uint32_t lr = (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
+                    const uint32_t ur = (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
+                    const uint8_t ctx = (lr + ur > 2) ? 5 : 4;
+
+                    abs_res[static_cast<size_t>(y) * b.w + x] = static_cast<uint32_t>(std::abs(res));
+                    Token tok;
+                    encode_signed_value(res, ctx, tok);
+                    emit(tok);
+                }
             }
-        }
-
-        int last_nz = static_cast<int>(sub_coefs.size()) - 1;
-        while (last_nz >= 0 && sub_coefs[last_nz] == 0) {
-            --last_nz;
-        }
-
-        if (last_nz < 0) {
-            tokens.push_back({0, 0, 0, ctx}); // Whole band is zero!
             continue;
         }
 
-        uint32_t zero_run = 0;
-        for (int i = 0; i <= last_nz; ++i) {
-            const int32_t v = sub_coefs[i];
-            if (v == 0) {
-                zero_run++;
-            } else {
-                while (zero_run >= 64) {
-                    tokens.push_back({243, 0, 0, ctx}); // ZRL_64
-                    zero_run -= 64;
+        // Detail subband: 4x4 block-skip + neighbor/parent causal contexts
+        const auto* parent = find_parent_band(bands, b);
+        const uint32_t nbx = (b.w + 3) / 4;
+        const uint32_t nby = (b.h + 3) / 4;
+        std::vector<uint8_t> blk_nz(static_cast<size_t>(nbx) * nby, 0);
+
+        for (uint32_t by = 0; by < nby; ++by) {
+            const uint32_t y0 = by * 4;
+            const uint32_t bh = std::min<uint32_t>(4, b.h - y0);
+            for (uint32_t bx = 0; bx < nbx; ++bx) {
+                const uint32_t x0 = bx * 4;
+                const uint32_t bw = std::min<uint32_t>(4, b.w - x0);
+                const uint32_t blk_pixels = bw * bh;
+
+                int last_nz = -1;
+                for (uint32_t ly = 0; ly < bh; ++ly) {
+                    const int32_t* row = coefs + static_cast<size_t>(b.y + y0 + ly) * b.total_stride + (b.x + x0);
+                    for (uint32_t lx = 0; lx < bw; ++lx) {
+                        if (row[lx] != 0) last_nz = static_cast<int>(ly * bw + lx);
+                    }
                 }
-                while (zero_run >= 32) {
-                    tokens.push_back({242, 0, 0, ctx}); // ZRL_32
-                    zero_run -= 32;
+
+                const uint8_t left_nz = (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
+                const uint8_t up_nz   = (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
+                const uint8_t par_nz  = parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
+                const uint8_t sig_ctx = static_cast<uint8_t>(left_nz + up_nz + par_nz);
+
+                if (last_nz < 0) {
+                    emit({0, sig_ctx, 0, 0});
+                    continue;
                 }
-                while (zero_run >= 16) {
-                    tokens.push_back({1, 0, 0, ctx}); // ZRL_16
-                    zero_run -= 16;
+
+                blk_nz[static_cast<size_t>(by) * nbx + bx] = 1;
+                emit({1, sig_ctx, 0, 0});
+
+                for (uint32_t idx = 0; idx <= static_cast<uint32_t>(last_nz); ++idx) {
+                    const uint32_t ly = idx / bw;
+                    const uint32_t lx = idx % bw;
+                    const uint32_t x = x0 + lx;
+                    const uint32_t y = y0 + ly;
+                    const int32_t v = coefs[static_cast<size_t>(b.y + y) * b.total_stride + (b.x + x)];
+                    const uint32_t act = compute_causal_activity(coefs, b, parent, x, y);
+                    const uint8_t ctx = detail_coef_context(channel_index, b.level, b.orientation, act);
+                    Token tok;
+                    encode_signed_value(v, ctx, tok);
+                    emit(tok);
                 }
-                Token tok;
-                encode_token(static_cast<uint8_t>(zero_run), v, tok);
-                tok.context = ctx;
-                tokens.push_back(tok);
-                zero_run = 0;
-            }
-        }
 
-        if (last_nz < static_cast<int>(sub_coefs.size()) - 1) {
-            tokens.push_back({0, 0, 0, ctx}); // EOB
-        }
-    }
-
-    return tokens;
-}
-
-void detokenize_subbands(const std::vector<Token>& tokens,
-                         const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                         int32_t* coefs) {
-    size_t tok_idx = 0;
-
-    for (const auto& b : bands) {
-        std::vector<int32_t> sub_coefs(b.w * b.h, 0);
-        size_t coef_idx = 0;
-
-        while (coef_idx < sub_coefs.size() && tok_idx < tokens.size()) {
-            const auto& tok = tokens[tok_idx++];
-            const uint8_t sym = tok.symbol;
-
-            if (sym == 0) {
-                break;
-            } else if (sym == 1) {
-                coef_idx += 16;
-            } else if (sym == 242) {
-                coef_idx += 32;
-            } else if (sym == 243) {
-                coef_idx += 64;
-            } else {
-                const uint8_t run = get_run(sym);
-                coef_idx += run;
-                if (coef_idx < sub_coefs.size()) {
-                    sub_coefs[coef_idx++] = decode_token(sym, tok.extra_bits);
+                if (static_cast<uint32_t>(last_nz) + 1 < blk_pixels) {
+                    const uint32_t next_idx = static_cast<uint32_t>(last_nz) + 1;
+                    const uint32_t x = x0 + (next_idx % bw);
+                    const uint32_t y = y0 + (next_idx / bw);
+                    const uint32_t act = compute_causal_activity(coefs, b, parent, x, y);
+                    const uint8_t ctx = detail_coef_context(channel_index, b.level, b.orientation, act);
+                    emit({kSymEOB, ctx, 0, 0});
                 }
-            }
-        }
-
-        for (uint32_t y = 0; y < b.h; ++y) {
-            int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-            for (uint32_t x = 0; x < b.w; ++x) {
-                row[x] = sub_coefs[y * b.w + x];
             }
         }
     }
 }
 
-std::vector<uint8_t> build_shared_codebook_4ctx(const uint32_t counts[4][256]) {
-    RansSymbol symbols[4][256];
-    for (int c = 0; c < 4; ++c) {
-        normalize_frequencies(counts[c], 256, symbols[c], nullptr);
+double estimate_entropy_bytes(const uint32_t counts[kNumContexts][kAlphabetSize],
+                              uint64_t extra_bits) {
+    double bits = static_cast<double>(extra_bits);
+    for (int c = 0; c < kNumContexts; ++c) {
+        uint32_t tot = 0;
+        for (int s = 0; s < kAlphabetSize; ++s) tot += counts[c][s];
+        if (tot == 0) continue;
+        const double log_tot = std::log2(static_cast<double>(tot));
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            if (counts[c][s] > 0) {
+                bits += static_cast<double>(counts[c][s]) *
+                        (log_tot - std::log2(static_cast<double>(counts[c][s])));
+            }
+        }
     }
+    return bits * 0.125 + 12.0; // +12B tile stream framing overhead
+}
 
+double estimate_codebook_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]) {
+    size_t bytes = 1; // kCodebookTag
+    for (int c = 0; c < kNumContexts; ++c) {
+        bytes += 1; // n_active
+        uint32_t tot = 0;
+        for (int s = 0; s < kAlphabetSize; ++s) tot += counts[c][s];
+        if (tot == 0) continue;
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            if (counts[c][s] > 0) {
+                const uint64_t approx_freq = (static_cast<uint64_t>(counts[c][s]) * SCALE) / tot;
+                bytes += (approx_freq < 128) ? 2u : 3u;
+            }
+        }
+    }
+    return static_cast<double>(bytes);
+}
+
+std::vector<uint8_t> build_shared_codebook(const uint32_t counts[kNumContexts][kAlphabetSize]) {
+    RansSymbol symbols[kNumContexts][kAlphabetSize];
+    for (int c = 0; c < kNumContexts; ++c) {
+        normalize_frequencies(counts[c], kAlphabetSize, symbols[c]);
+    }
     std::vector<uint8_t> cb;
-    cb.push_back(4); // Tag: 4 contexts
-    for (int c = 0; c < 4; ++c) {
-        std::vector<HeaderSym> active_syms;
-        for (uint32_t i = 0; i < 256; ++i) {
-            if (symbols[c][i].freq > 0) {
-                active_syms.push_back({static_cast<uint8_t>(i), symbols[c][i].freq});
-            }
-        }
-        const uint16_t n_active = static_cast<uint16_t>(active_syms.size());
-        cb.push_back(static_cast<uint8_t>(n_active & 0xFF));
-        cb.push_back(static_cast<uint8_t>((n_active >> 8) & 0xFF));
-        for (const auto& as : active_syms) {
-            cb.push_back(as.sym);
-            cb.push_back(static_cast<uint8_t>(as.freq & 0xFF));
-            cb.push_back(static_cast<uint8_t>((as.freq >> 8) & 0xFF));
-        }
-    }
-    return cb;
-}
-
-std::vector<uint8_t> build_shared_codebook(const uint32_t* counts, size_t alphabet_size) {
-    if (!counts || alphabet_size == 0) return {};
-
-    RansSymbol symbols[256];
-    normalize_frequencies(counts, static_cast<uint32_t>(alphabet_size), symbols, nullptr);
-
-    std::vector<HeaderSym> active_syms;
-    for (uint32_t i = 0; i < alphabet_size; ++i) {
-        if (symbols[i].freq > 0) {
-            active_syms.push_back({static_cast<uint8_t>(i), symbols[i].freq});
-        }
-    }
-
-    std::vector<uint8_t> cb;
-    const uint16_t n_active = static_cast<uint16_t>(active_syms.size());
-    cb.push_back(static_cast<uint8_t>(n_active & 0xFF));
-    cb.push_back(static_cast<uint8_t>((n_active >> 8) & 0xFF));
-
-    for (const auto& as : active_syms) {
-        cb.push_back(as.sym);
-        cb.push_back(static_cast<uint8_t>(as.freq & 0xFF));
-        cb.push_back(static_cast<uint8_t>((as.freq >> 8) & 0xFF));
-    }
-
+    cb.reserve(512);
+    serialize_tables(symbols, cb);
     return cb;
 }
 
 std::vector<uint8_t> encode_tokens(
     const std::vector<Token>& all_tokens,
-    const std::vector<uint32_t>& tokens_per_channel,
+    const uint32_t local_counts[kNumContexts][kAlphabetSize],
+    uint8_t num_channels,
     const std::vector<uint8_t>* shared_codebook) {
 
-    if (all_tokens.empty()) return {};
+    RansSymbol symbols[kNumContexts][kAlphabetSize];
+    bool ctx_valid[kNumContexts] = {false};
+    std::vector<uint8_t> local_cb;
+    const bool use_shared = (shared_codebook != nullptr && !shared_codebook->empty());
 
-    const bool use_shared = (shared_codebook != nullptr && shared_codebook->size() >= 2);
-    bool is_4ctx = false;
-    RansSymbol ctx_symbols[4][256];
-    RansSymbol single_symbols[256];
-    std::vector<HeaderSym> active_syms;
-
-    if (use_shared && (*shared_codebook)[0] == 4) {
-        is_4ctx = true;
-        const uint8_t* cb_ptr = shared_codebook->data() + 1;
-        const uint8_t* cb_end = shared_codebook->data() + shared_codebook->size();
-        for (int c = 0; c < 4; ++c) {
-            if (static_cast<size_t>(cb_end - cb_ptr) < 2) {
-                throw std::runtime_error("truncated 4-context shared codebook");
-            }
-            const uint16_t n_active = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-            cb_ptr += 2;
-            if (n_active > 256 || static_cast<size_t>(cb_end - cb_ptr) < static_cast<size_t>(n_active) * 3) {
-                throw std::runtime_error("corrupt 4-context shared codebook");
-            }
-            std::memset(ctx_symbols[c], 0, sizeof(ctx_symbols[c]));
-            uint32_t running_start = 0;
-            for (uint16_t i = 0; i < n_active; ++i) {
-                uint8_t sym = *cb_ptr++;
-                uint16_t freq = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-                cb_ptr += 2;
-                if (freq == 0 || running_start + freq > SCALE) {
-                    throw std::runtime_error("invalid frequency in 4-context shared codebook");
-                }
-                ctx_symbols[c][sym].start = static_cast<uint16_t>(running_start);
-                ctx_symbols[c][sym].freq = freq;
-                running_start += freq;
-            }
-            if (running_start != SCALE) {
-                throw std::runtime_error("4-context shared codebook frequencies do not sum to SCALE");
-            }
-        }
-    } else if (use_shared) {
-        const uint8_t* cb_ptr = shared_codebook->data();
-        const uint8_t* cb_end = shared_codebook->data() + shared_codebook->size();
-        const uint16_t n_active = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-        cb_ptr += 2;
-        if (n_active > 256 || static_cast<size_t>(cb_end - cb_ptr) < static_cast<size_t>(n_active) * 3) {
-            throw std::runtime_error("corrupt single-context shared codebook");
-        }
-        std::memset(single_symbols, 0, sizeof(single_symbols));
-        uint32_t running_start = 0;
-        for (uint16_t i = 0; i < n_active; ++i) {
-            uint8_t sym = *cb_ptr++;
-            uint16_t freq = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-            cb_ptr += 2;
-            if (freq == 0 || running_start + freq > SCALE) {
-                throw std::runtime_error("invalid frequency in shared codebook");
-            }
-            single_symbols[sym].start = static_cast<uint16_t>(running_start);
-            single_symbols[sym].freq = freq;
-            running_start += freq;
-        }
-        if (running_start != SCALE) {
-            throw std::runtime_error("shared codebook frequencies do not sum to SCALE");
+    if (use_shared) {
+        const uint8_t* p = shared_codebook->data();
+        const uint8_t* end = p + shared_codebook->size();
+        if (!deserialize_tables(p, end, symbols, nullptr, ctx_valid)) {
+            throw std::runtime_error("invalid shared codebook passed to encode_tokens");
         }
     } else {
-        uint32_t counts[256] = {0};
-        for (const auto& t : all_tokens) {
-            counts[t.symbol]++;
+        for (int c = 0; c < kNumContexts; ++c) {
+            normalize_frequencies(local_counts[c], kAlphabetSize, symbols[c]);
+            ctx_valid[c] = true;
         }
-        uint8_t lut[SCALE];
-        normalize_frequencies(counts, 256, single_symbols, lut);
-
-        for (uint32_t i = 0; i < 256; ++i) {
-            if (single_symbols[i].freq > 0) {
-                active_syms.push_back({static_cast<uint8_t>(i), single_symbols[i].freq});
-            }
-        }
+        serialize_tables(symbols, local_cb);
     }
 
-    // 3. Pack Extra Bits
+    // 1. Pack Extra Bits (64-bit bit buffer safely handles up to 20 bits per token)
     std::vector<uint8_t> extra_bytes;
-    uint32_t bit_buf = 0;
+    extra_bytes.reserve(all_tokens.size() / 2 + 16);
+    uint64_t bit_buf = 0;
     int bit_cnt = 0;
     for (const auto& t : all_tokens) {
         if (t.extra_bits_count > 0) {
-            bit_buf |= (static_cast<uint32_t>(t.extra_bits) << bit_cnt);
+            bit_buf |= (static_cast<uint64_t>(t.extra_bits) << bit_cnt);
             bit_cnt += t.extra_bits_count;
             while (bit_cnt >= 8) {
-                extra_bytes.push_back(static_cast<uint8_t>(bit_buf & 0xFF));
+                extra_bytes.push_back(static_cast<uint8_t>(bit_buf & 0xFFu));
                 bit_buf >>= 8;
                 bit_cnt -= 8;
             }
         }
     }
     if (bit_cnt > 0) {
-        extra_bytes.push_back(static_cast<uint8_t>(bit_buf & 0xFF));
+        extra_bytes.push_back(static_cast<uint8_t>(bit_buf & 0xFFu));
     }
 
-    // 4. rANS Encode Symbols Backwards with Context Selection
+    // 2. rANS Encode Symbols Backwards
     std::vector<uint8_t> rans_raw(all_tokens.size() * 2 + 1024);
     uint8_t* pptr = rans_raw.data() + rans_raw.size();
     uint32_t r = RANS_BYTE_L;
 
     for (size_t i = all_tokens.size(); i > 0; --i) {
         const auto& tok = all_tokens[i - 1];
-        uint8_t s = tok.symbol;
-        const uint8_t ctx = (tok.context < 4) ? tok.context : 0;
-        const RansSymbol* sym_table = is_4ctx ? ctx_symbols[ctx] : single_symbols;
-        uint32_t start = sym_table[s].start;
-        uint32_t freq = sym_table[s].freq;
+        if (tok.context >= kNumContexts || tok.symbol >= kAlphabetSize) {
+            throw std::runtime_error("token out of range");
+        }
+        const uint32_t start = symbols[tok.context][tok.symbol].start;
+        const uint32_t freq = symbols[tok.context][tok.symbol].freq;
         if (freq == 0) {
             throw std::runtime_error("rANS symbol missing from codebook");
         }
 
-        uint32_t x_max = ((RANS_BYTE_L >> SCALE_BITS) << 8) * freq;
+        const uint32_t x_max = ((RANS_BYTE_L >> SCALE_BITS) << 8) * freq;
         if (r >= x_max) {
-            *--pptr = static_cast<uint8_t>(r & 0xFF);
+            *--pptr = static_cast<uint8_t>(r & 0xFFu);
             r >>= 8;
             if (r >= x_max) {
-                *--pptr = static_cast<uint8_t>(r & 0xFF);
+                *--pptr = static_cast<uint8_t>(r & 0xFFu);
                 r >>= 8;
             }
         }
         r = ((r / freq) << SCALE_BITS) + (r % freq) + start;
     }
 
-    *--pptr = static_cast<uint8_t>(r & 0xFF);
-    *--pptr = static_cast<uint8_t>((r >> 8) & 0xFF);
-    *--pptr = static_cast<uint8_t>((r >> 16) & 0xFF);
-    *--pptr = static_cast<uint8_t>((r >> 24) & 0xFF);
+    *--pptr = static_cast<uint8_t>(r & 0xFFu);
+    *--pptr = static_cast<uint8_t>((r >> 8) & 0xFFu);
+    *--pptr = static_cast<uint8_t>((r >> 16) & 0xFFu);
+    *--pptr = static_cast<uint8_t>((r >> 24) & 0xFFu);
 
-    const size_t rans_size = (rans_raw.data() + rans_raw.size()) - pptr;
+    const size_t rans_size = static_cast<size_t>((rans_raw.data() + rans_raw.size()) - pptr);
 
-    // 5. Serialize Consolidated Tile Payload:
+    // 3. Serialize Compact Tile Payload:
+    //    [num_channels: u8] [use_shared: u8] ([local_cb] if !use_shared)
+    //    [extra_sz: u32] [extra_bytes] [rans_bytes]
     std::vector<uint8_t> out;
-    out.push_back(static_cast<uint8_t>(tokens_per_channel.size()));
-    for (uint32_t tc : tokens_per_channel) {
-        for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((tc >> (b * 8)) & 0xFF));
-    }
-
-    if (use_shared) {
-        // n_active = 0 signals: inherit image-wide shared codebook
-        out.push_back(0);
-        out.push_back(0);
-    } else {
-        const uint16_t n_active = static_cast<uint16_t>(active_syms.size());
-        out.push_back(static_cast<uint8_t>(n_active & 0xFF));
-        out.push_back(static_cast<uint8_t>((n_active >> 8) & 0xFF));
-
-        for (const auto& as : active_syms) {
-            out.push_back(as.sym);
-            out.push_back(static_cast<uint8_t>(as.freq & 0xFF));
-            out.push_back(static_cast<uint8_t>((as.freq >> 8) & 0xFF));
-        }
+    out.reserve(6 + local_cb.size() + extra_bytes.size() + rans_size);
+    out.push_back(num_channels);
+    out.push_back(use_shared ? 1u : 0u);
+    if (!use_shared) {
+        out.insert(out.end(), local_cb.begin(), local_cb.end());
     }
 
     const uint32_t extra_sz = static_cast<uint32_t>(extra_bytes.size());
-    for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((extra_sz >> (b * 8)) & 0xFF));
+    out.push_back(static_cast<uint8_t>(extra_sz & 0xFFu));
+    out.push_back(static_cast<uint8_t>((extra_sz >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((extra_sz >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((extra_sz >> 24) & 0xFFu));
 
     out.insert(out.end(), extra_bytes.begin(), extra_bytes.end());
     out.insert(out.end(), pptr, pptr + rans_size);
-
     return out;
 }
 
@@ -512,17 +555,16 @@ std::vector<uint8_t> encode_wavelet_planes(
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
     const std::vector<uint8_t>* shared_codebook) {
 
-    // 1. Tokenize all channels into one unified token stream with channel indices
     std::vector<Token> all_tokens;
-    std::vector<uint32_t> tokens_per_channel;
+    uint32_t counts[kNumContexts][kAlphabetSize] = {{0}};
+    uint64_t extra_bits = 0;
 
     for (size_t c = 0; c < channels_coefs.size(); ++c) {
-        auto toks = tokenize_subbands(channels_coefs[c], bands_per_channel[c], static_cast<uint8_t>(c));
-        tokens_per_channel.push_back(static_cast<uint32_t>(toks.size()));
-        all_tokens.insert(all_tokens.end(), toks.begin(), toks.end());
+        tokenize_channel_subbands(channels_coefs[c], bands_per_channel[c],
+                                  static_cast<uint8_t>(c), all_tokens, counts, extra_bits);
     }
 
-    return encode_tokens(all_tokens, tokens_per_channel, shared_codebook);
+    return encode_tokens(all_tokens, counts, static_cast<uint8_t>(channels_coefs.size()), shared_codebook);
 }
 
 bool decode_wavelet_planes(
@@ -531,97 +573,34 @@ bool decode_wavelet_planes(
     std::vector<int32_t*>& out_channels_coefs,
     const std::vector<uint8_t>* shared_codebook) {
 
-    if (!compressed_data || compressed_size < 4) return false;
+    if (!compressed_data || compressed_size < 10) return false;
 
     const uint8_t* ptr = compressed_data;
     const uint8_t* end = compressed_data + compressed_size;
 
     const uint8_t num_channels = *ptr++;
+    const uint8_t use_shared = *ptr++;
     if (num_channels != bands_per_channel.size() || num_channels != out_channels_coefs.size()) {
         return false;
     }
 
-    uint64_t max_possible_tokens = 0;
-    for (const auto& ch_bands : bands_per_channel) {
-        for (const auto& b : ch_bands) {
-            max_possible_tokens += static_cast<uint64_t>(b.w) * b.h + 1;
-        }
-    }
+    RansSymbol symbols[kNumContexts][kAlphabetSize];
+    uint8_t lut[kNumContexts][SCALE];
+    bool ctx_valid[kNumContexts] = {false};
 
-    std::vector<uint32_t> tokens_per_channel(num_channels);
-    uint64_t total_tokens_64 = 0;
-    for (uint8_t c = 0; c < num_channels; ++c) {
-        if (static_cast<size_t>(end - ptr) < 4) return false;
-        tokens_per_channel[c] = static_cast<uint32_t>(ptr[0]) |
-                                (static_cast<uint32_t>(ptr[1]) << 8) |
-                                (static_cast<uint32_t>(ptr[2]) << 16) |
-                                (static_cast<uint32_t>(ptr[3]) << 24);
-        ptr += 4;
-        total_tokens_64 += tokens_per_channel[c];
-        if (total_tokens_64 > max_possible_tokens) return false;
-    }
-    const uint32_t total_tokens = static_cast<uint32_t>(total_tokens_64);
-
-    if (total_tokens == 0) return true;
-
-    if (static_cast<size_t>(end - ptr) < 2) return false;
-    const uint16_t n_active = static_cast<uint16_t>(ptr[0]) | (static_cast<uint16_t>(ptr[1]) << 8);
-    ptr += 2;
-
-    bool is_4ctx = false;
-    RansSymbol ctx_symbols[4][256];
-    uint8_t ctx_lut[4][SCALE];
-    RansSymbol single_symbols[256];
-    uint8_t single_lut[SCALE];
-
-    auto parse_table = [](const uint8_t*& p, const uint8_t* p_end, uint16_t count,
-                          RansSymbol* syms, uint8_t* lut) -> bool {
-        if (count == 0 || count > 256) return false;
-        if (static_cast<size_t>(p_end - p) < static_cast<size_t>(count) * 3) return false;
-        std::memset(syms, 0, sizeof(RansSymbol) * 256);
-        uint32_t running_start = 0;
-        for (uint16_t i = 0; i < count; ++i) {
-            const uint8_t sym = *p++;
-            const uint16_t freq = static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
-            p += 2;
-            if (freq == 0 || syms[sym].freq != 0 || running_start + freq > SCALE) return false;
-            syms[sym].start = static_cast<uint16_t>(running_start);
-            syms[sym].freq = freq;
-            for (uint32_t s = 0; s < freq; ++s) {
-                lut[running_start + s] = sym;
-            }
-            running_start += freq;
-        }
-        return running_start == SCALE;
-    };
-
-    if (n_active == 0) {
-        // Use shared codebook
-        if (!shared_codebook || shared_codebook->size() < 2) return false;
-        const uint8_t* cb_end = shared_codebook->data() + shared_codebook->size();
-        if ((*shared_codebook)[0] == 4) {
-            is_4ctx = true;
-            const uint8_t* cb_ptr = shared_codebook->data() + 1;
-            for (int c = 0; c < 4; ++c) {
-                if (static_cast<size_t>(cb_end - cb_ptr) < 2) return false;
-                const uint16_t cb_active = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-                cb_ptr += 2;
-                if (!parse_table(cb_ptr, cb_end, cb_active, ctx_symbols[c], ctx_lut[c])) {
-                    return false;
-                }
-            }
-        } else {
-            const uint8_t* cb_ptr = shared_codebook->data();
-            const uint16_t cb_active = static_cast<uint16_t>(cb_ptr[0]) | (static_cast<uint16_t>(cb_ptr[1]) << 8);
-            cb_ptr += 2;
-            if (!parse_table(cb_ptr, cb_end, cb_active, single_symbols, single_lut)) {
-                return false;
-            }
-        }
-    } else {
-        if (!parse_table(ptr, end, n_active, single_symbols, single_lut)) {
+    if (use_shared == 1) {
+        if (!shared_codebook || shared_codebook->empty()) return false;
+        const uint8_t* cb_ptr = shared_codebook->data();
+        const uint8_t* cb_end = cb_ptr + shared_codebook->size();
+        if (!deserialize_tables(cb_ptr, cb_end, symbols, lut, ctx_valid)) {
             return false;
         }
+    } else if (use_shared == 0) {
+        if (!deserialize_tables(ptr, end, symbols, lut, ctx_valid)) {
+            return false;
+        }
+    } else {
+        return false;
     }
 
     if (static_cast<size_t>(end - ptr) < 4) return false;
@@ -642,93 +621,128 @@ bool decode_wavelet_planes(
                  static_cast<uint32_t>(ptr[3]);
     ptr += 4;
 
-    // Bit-reader state for extra bits
+    // 64-bit extra-bits reader
     size_t extra_byte_idx = 0;
-    uint32_t bit_buf = 0;
+    uint64_t bit_buf = 0;
     int bit_cnt = 0;
 
-    auto read_extra_bits = [&](uint8_t count) -> uint16_t {
+    auto read_extra_bits = [&](uint8_t count) -> uint32_t {
         if (count == 0) return 0;
         while (bit_cnt < count && extra_byte_idx < extra_sz) {
-            bit_buf |= (static_cast<uint32_t>(extra_ptr[extra_byte_idx++]) << bit_cnt);
+            bit_buf |= (static_cast<uint64_t>(extra_ptr[extra_byte_idx++]) << bit_cnt);
             bit_cnt += 8;
         }
-        uint16_t val = static_cast<uint16_t>(bit_buf & ((1u << count) - 1));
+        const uint32_t val = static_cast<uint32_t>(bit_buf & ((1ULL << count) - 1ULL));
         bit_buf >>= count;
         bit_cnt -= count;
         return val;
     };
 
-    // Decode tokens with subband context tracking
-    size_t cur_channel = 0;
-    size_t cur_band = 0;
-    size_t cur_coef = 0;
-    size_t cur_band_pixels = (bands_per_channel.size() > 0 && bands_per_channel[0].size() > 0) ?
-                             (bands_per_channel[0][0].w * bands_per_channel[0][0].h) : 0;
-    uint8_t cur_ctx = (bands_per_channel.size() > 0 && bands_per_channel[0].size() > 0 && bands_per_channel[0][0].orientation == 0) ? 0 : 1;
-
-    std::vector<Token> tokens(total_tokens);
-    for (uint32_t i = 0; i < total_tokens; ++i) {
-        uint32_t slot = r & (SCALE - 1);
-        uint8_t s = is_4ctx ? ctx_lut[cur_ctx][slot] : single_lut[slot];
-        if (s >= 244) return false;
-        tokens[i].symbol = s;
-        tokens[i].context = cur_ctx;
-
-        uint8_t extra_len = 0;
-        if (s >= 130 && s < 242) {
-            uint8_t cat = (s - 130) % 7;
-            static const uint8_t cat_bits[7] = {1, 2, 4, 5, 6, 7, 14};
-            extra_len = cat_bits[cat] + 1;
-        }
-        tokens[i].extra_bits = read_extra_bits(extra_len);
-        tokens[i].extra_bits_count = extra_len;
-
-        uint32_t freq = is_4ctx ? ctx_symbols[cur_ctx][s].freq : single_symbols[s].freq;
-        uint32_t start = is_4ctx ? ctx_symbols[cur_ctx][s].start : single_symbols[s].start;
+    auto decode_sym = [&](uint8_t ctx, uint8_t& out_sym) -> bool {
+        if (ctx >= kNumContexts || !ctx_valid[ctx]) return false;
+        const uint32_t slot = r & (SCALE - 1);
+        const uint8_t s = lut[ctx][slot];
+        if (s >= kAlphabetSize) return false;
+        const uint32_t freq = symbols[ctx][s].freq;
+        const uint32_t start = symbols[ctx][s].start;
         if (freq == 0) return false;
-
         r = freq * (r >> SCALE_BITS) + (slot - start);
         while (r < RANS_BYTE_L && ptr < end) {
             r = (r << 8) | *ptr++;
         }
+        out_sym = s;
+        return true;
+    };
 
-        if (is_4ctx && cur_channel < bands_per_channel.size()) {
-            if (s == 0) {
-                cur_coef = cur_band_pixels;
-            } else if (s == 1) {
-                cur_coef += 16;
-            } else if (s == 242) {
-                cur_coef += 32;
-            } else if (s == 243) {
-                cur_coef += 64;
-            } else {
-                cur_coef += get_run(s) + 1;
+    // Streaming causal decode directly into output coefficient buffers
+    for (uint8_t c = 0; c < num_channels; ++c) {
+        int32_t* coefs = out_channels_coefs[c];
+        const auto& bands = bands_per_channel[c];
+
+        for (const auto& b : bands) {
+            if (b.w == 0 || b.h == 0) continue;
+
+            // Zero subband rectangle first so skipped blocks / EOB tails are clean zeros
+            for (uint32_t y = 0; y < b.h; ++y) {
+                std::memset(coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x,
+                            0, static_cast<size_t>(b.w) * sizeof(int32_t));
             }
 
-            if (cur_coef >= cur_band_pixels) {
-                cur_coef = 0;
-                cur_band++;
-                if (cur_band >= bands_per_channel[cur_channel].size()) {
-                    cur_band = 0;
-                    cur_channel++;
+            if (b.orientation == 0) {
+                std::vector<uint32_t> abs_res(static_cast<size_t>(b.w) * b.h, 0);
+                for (uint32_t y = 0; y < b.h; ++y) {
+                    int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                    const int32_t* up_row = (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x) : nullptr;
+                    for (uint32_t x = 0; x < b.w; ++x) {
+                        const uint32_t lr = (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
+                        const uint32_t ur = (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
+                        const uint8_t ctx = (lr + ur > 2) ? 5 : 4;
+
+                        uint8_t sym = 0;
+                        if (!decode_sym(ctx, sym) || sym >= kSymEOB) return false;
+                        int32_t res = 0;
+                        if (sym > 0) {
+                            const uint32_t extra = read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
+                            res = decode_signed_value(sym, extra);
+                        }
+
+                        int32_t pred = 0;
+                        if (x > 0 && y > 0) pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
+                        else if (x > 0) pred = row[x - 1];
+                        else if (y > 0) pred = up_row[x];
+
+                        const int64_t val = static_cast<int64_t>(pred) + res;
+                        row[x] = static_cast<int32_t>(std::clamp<int64_t>(val, -2000000LL, 2000000LL));
+                        abs_res[static_cast<size_t>(y) * b.w + x] = static_cast<uint32_t>(std::abs(res));
+                    }
                 }
-                if (cur_channel < bands_per_channel.size() && !bands_per_channel[cur_channel].empty()) {
-                    const auto& b = bands_per_channel[cur_channel][cur_band];
-                    cur_band_pixels = static_cast<size_t>(b.w) * b.h;
-                    cur_ctx = (b.orientation == 0) ? 0 : (cur_channel > 0 ? 3 : (b.orientation == 3 ? 2 : 1));
+                continue;
+            }
+
+            const auto* parent = find_parent_band(bands, b);
+            const uint32_t nbx = (b.w + 3) / 4;
+            const uint32_t nby = (b.h + 3) / 4;
+            std::vector<uint8_t> blk_nz(static_cast<size_t>(nbx) * nby, 0);
+
+            for (uint32_t by = 0; by < nby; ++by) {
+                const uint32_t y0 = by * 4;
+                const uint32_t bh = std::min<uint32_t>(4, b.h - y0);
+                for (uint32_t bx = 0; bx < nbx; ++bx) {
+                    const uint32_t x0 = bx * 4;
+                    const uint32_t bw = std::min<uint32_t>(4, b.w - x0);
+                    const uint32_t blk_pixels = bw * bh;
+
+                    const uint8_t left_nz = (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
+                    const uint8_t up_nz   = (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
+                    const uint8_t par_nz  = parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
+                    const uint8_t sig_ctx = static_cast<uint8_t>(left_nz + up_nz + par_nz);
+
+                    uint8_t sig = 0;
+                    if (!decode_sym(sig_ctx, sig)) return false;
+                    if (sig == 0) continue;
+                    if (sig != 1) return false;
+
+                    blk_nz[static_cast<size_t>(by) * nbx + bx] = 1;
+
+                    for (uint32_t idx = 0; idx < blk_pixels; ++idx) {
+                        const uint32_t ly = idx / bw;
+                        const uint32_t lx = idx % bw;
+                        const uint32_t x = x0 + lx;
+                        const uint32_t y = y0 + ly;
+                        const uint32_t act = compute_causal_activity(coefs, b, parent, x, y);
+                        const uint8_t ctx = detail_coef_context(c, b.level, b.orientation, act);
+
+                        uint8_t sym = 0;
+                        if (!decode_sym(ctx, sym)) return false;
+                        if (sym == kSymEOB) break;
+                        if (sym > 0) {
+                            const uint32_t extra = read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
+                            coefs[static_cast<size_t>(b.y + y) * b.total_stride + (b.x + x)] = decode_signed_value(sym, extra);
+                        }
+                    }
                 }
             }
         }
-    }
-
-    // Detokenize back into each plane
-    size_t tok_offset = 0;
-    for (uint8_t c = 0; c < num_channels; ++c) {
-        const uint32_t cnt = tokens_per_channel[c];
-        std::vector<Token> chan_tokens(tokens.begin() + tok_offset, tokens.begin() + tok_offset + cnt);
-        detokenize_subbands(chan_tokens, bands_per_channel[c], out_channels_coefs[c]);
-        tok_offset += cnt;
     }
 
     return true;

@@ -1,11 +1,12 @@
 /*
- * Oxadel High-Speed Entropy Engine
+ * Oxadel High-Speed Context-Modeled Entropy Engine
  *
  * Implements:
- * 1. 32-bit Asymmetric Numeral Systems (rANS) Coder
- * 2. Zero-Run Length + Magnitude Subband Tokenizer
- * 3. Consolidated Single-Stream Tile Muxer
- * 4. Shared Image-Wide Codebook
+ * 1. 32-bit Asymmetric Numeral Systems (rANS) Coder with 20 Causal Contexts
+ * 2. Reversible Paeth DPCM on LL Subbands
+ * 3. 4x4 Block-Significance Skipping with Neighbor + Parent Conditioning
+ * 4. Compact 25-Symbol Hybrid-Uint Magnitude Coding (up to 2^19+, zero clamping)
+ * 5. Compact Varint-Encoded Image-Wide Shared Codebook
  */
 
 #ifndef OXADEL_ENTROPY_HPP
@@ -19,40 +20,41 @@
 
 namespace oxadel::entropy {
 
-// 1. Core Token Representation
-// Symbol: (zero_run << 4) | mag_class
-// mag_class 0: EOB (if zero_run == 0) or ZRL (if zero_run == 15)
-// mag_class 1..15: Magnitude category
+constexpr int kNumContexts = 20;
+constexpr int kAlphabetSize = 25;
+
 struct Token {
     uint8_t symbol;
-    uint16_t extra_bits;
+    uint8_t context;
     uint8_t extra_bits_count;
-    uint8_t context; // 0 = LL, 1 = HL/LH Luma, 2 = HH Luma, 3 = Chroma AC
+    uint32_t extra_bits;
 };
 
-// 2. Subband Tokenizer & Detokenizer
-std::vector<Token> tokenize_subbands(const int32_t* coefs,
-                                     const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                                     uint8_t channel_index = 0);
+// 1. Subband Tokenizer (accumulates per-context symbol counts and total extra bits)
+void tokenize_channel_subbands(const int32_t* coefs,
+                               const std::vector<oxadel::wavelet::SubbandRect>& bands,
+                               uint8_t channel_index,
+                               std::vector<Token>& out_tokens,
+                               uint32_t counts[kNumContexts][kAlphabetSize],
+                               uint64_t& out_extra_bits);
 
-void detokenize_subbands(const std::vector<Token>& tokens,
-                         const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                         int32_t* coefs);
+// 2. Fast Shannon-Entropy Rate Estimator (bytes, for RDO without full rANS encode)
+double estimate_entropy_bytes(const uint32_t counts[kNumContexts][kAlphabetSize],
+                              uint64_t extra_bits);
 
-// 3. Shared Codebook Builders
-std::vector<uint8_t> build_shared_codebook_4ctx(const uint32_t counts[4][256]);
-std::vector<uint8_t> build_shared_codebook(const uint32_t* counts, size_t alphabet_size = 256);
+double estimate_codebook_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]);
 
-// 4. Token Encoder (direct encoding from pre-tokenized streams)
+// 3. Shared Image-Wide 20-Context Codebook Builder
+std::vector<uint8_t> build_shared_codebook(const uint32_t counts[kNumContexts][kAlphabetSize]);
+
+// 4. Token Encoder (rANS backwards pass using shared or local codebook)
 std::vector<uint8_t> encode_tokens(
     const std::vector<Token>& all_tokens,
-    const std::vector<uint32_t>& tokens_per_channel,
+    const uint32_t local_counts[kNumContexts][kAlphabetSize],
+    uint8_t num_channels,
     const std::vector<uint8_t>* shared_codebook = nullptr);
 
-// 5. Consolidated Wavelet Tile Compressor & Decompressor
-// channels_coefs: vector of plane coefficient buffers (e.g. Y, Cb, Cr)
-// bands_per_channel: subband layouts for each channel
-// shared_codebook: optional pointer to image-wide shared frequency table
+// 5. Consolidated Wavelet Tile Compressor & Streaming Causal Decompressor
 std::vector<uint8_t> encode_wavelet_planes(
     const std::vector<const int32_t*>& channels_coefs,
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
