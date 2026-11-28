@@ -16,7 +16,9 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -121,8 +123,18 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
         return status;
     }
 
+    const uint64_t min_stride = static_cast<uint64_t>(image->width) * image->channels * image->bytes_per_sample;
+    if (image->row_stride < min_stride) {
+        set_status(&status, OXADEL_STATUS_INVALID_ARGUMENT, "image row_stride smaller than width * channels * bytes_per_sample");
+        return status;
+    }
+
     oxadel_encode_options opt;
     if (options) {
+        if (options->struct_size != 0 && options->struct_size != sizeof(*options)) {
+            set_status(&status, OXADEL_STATUS_INVALID_ARGUMENT, "encode options struct_size mismatch");
+            return status;
+        }
         opt = *options;
     } else {
         oxadel_encode_options_init(&opt);
@@ -407,14 +419,22 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
                 const uint32_t actual_threads = std::min(num_threads, leaf_count);
                 std::vector<std::thread> workers;
                 workers.reserve(actual_threads);
+                std::exception_ptr first_exc = nullptr;
+                std::mutex exc_mtx;
                 for (uint32_t t = 0; t < actual_threads; ++t) {
                     const uint32_t start_i = (leaf_count * t) / actual_threads;
                     const uint32_t end_i   = (leaf_count * (t + 1)) / actual_threads;
                     workers.emplace_back([&, start_i, end_i]() {
-                        for (uint32_t i = start_i; i < end_i; ++i) fn(i);
+                        try {
+                            for (uint32_t i = start_i; i < end_i; ++i) fn(i);
+                        } catch (...) {
+                            std::lock_guard<std::mutex> lk(exc_mtx);
+                            if (!first_exc) first_exc = std::current_exception();
+                        }
                     });
                 }
                 for (auto& w : workers) if (w.joinable()) w.join();
+                if (first_exc) std::rethrow_exception(first_exc);
             }
         };
 
@@ -1090,6 +1110,10 @@ oxadel_status oxadel_decode(const uint8_t* data,
 
     oxadel_decode_options opt;
     if (options) {
+        if (options->struct_size != 0 && options->struct_size != sizeof(*options)) {
+            set_status(&status, OXADEL_STATUS_INVALID_ARGUMENT, "decode options struct_size mismatch");
+            return status;
+        }
         opt = *options;
     } else {
         oxadel_decode_options_init(&opt);
@@ -1101,20 +1125,29 @@ oxadel_status oxadel_decode(const uint8_t* data,
         oxadel::core::ContainerInfo info = oxadel::core::parse_container(data, size);
         const auto& h = info.header;
 
-        const size_t total_pixels = static_cast<size_t>(h.width) * h.height;
+        const uint64_t total_pixels_64 = static_cast<uint64_t>(h.width) * h.height;
         const size_t bytes_per_sample = h.depth == 16 ? 2 : 1;
-        const size_t pixel_bytes = total_pixels * h.channels * bytes_per_sample;
-
-        if (pixel_bytes > opt.max_output_bytes) {
+        if (total_pixels_64 == 0 ||
+            total_pixels_64 > (UINT64_MAX / (static_cast<uint64_t>(h.channels) * bytes_per_sample))) {
+            set_status(&status, OXADEL_STATUS_RESOURCE_LIMIT, "decoded image dimensions overflow");
+            return status;
+        }
+        const uint64_t pixel_bytes_64 = total_pixels_64 * h.channels * bytes_per_sample;
+        if (pixel_bytes_64 > opt.max_output_bytes || pixel_bytes_64 > SIZE_MAX) {
             set_status(&status, OXADEL_STATUS_RESOURCE_LIMIT, "decoded image exceeds max_output_bytes");
             return status;
         }
 
-        uint8_t* pixel_buf = static_cast<uint8_t*>(std::malloc(pixel_bytes));
-        if (!pixel_buf) {
+        const size_t total_pixels = static_cast<size_t>(total_pixels_64);
+        const size_t pixel_bytes = static_cast<size_t>(pixel_bytes_64);
+
+        std::unique_ptr<uint8_t, decltype(&std::free)> pixel_buf_guard(
+            static_cast<uint8_t*>(std::calloc(1, pixel_bytes)), &std::free);
+        if (!pixel_buf_guard) {
             set_status(&status, OXADEL_STATUS_RESOURCE_LIMIT, "failed to allocate pixel memory");
             return status;
         }
+        uint8_t* pixel_buf = pixel_buf_guard.get();
 
         const uint64_t meta_start = oxadel::core::kHeaderSize;
         const uint64_t tree_start = meta_start + h.metadata_len;
@@ -1160,7 +1193,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
             parity_len = info.shared_table.size();
         }
 
-        // Anti-Rot Self-Healing Verification & Repair
+        // Anti-Rot Self-Healing Verification & Repair (or strict CRC32C verification)
         bool was_repaired = false;
         if (h.flags & 8) { // Anti-rot flag
             const bool ok = oxadel::anti_rot::check_and_repair(
@@ -1168,9 +1201,16 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 parity_ptr, parity_len,
                 was_repaired);
             if (!ok) {
-                std::free(pixel_buf);
                 set_status(&status, OXADEL_STATUS_CORRUPT_DATA, "fatal: unrecoverable bit-rot or tile corruption");
                 return status;
+            }
+        } else {
+            for (size_t i = 0; i < leaf_payloads.size(); ++i) {
+                const uint32_t actual_crc = oxadel::core::crc32c(leaf_payloads[i].data(), leaf_payloads[i].size());
+                if (actual_crc != expected_crcs[i]) {
+                    set_status(&status, OXADEL_STATUS_CORRUPT_DATA, "tile payload CRC32C mismatch");
+                    return status;
+                }
             }
         }
 
@@ -1180,6 +1220,44 @@ oxadel_status oxadel_decode(const uint8_t* data,
         const uint32_t concurrency = std::thread::hardware_concurrency();
         const uint32_t num_threads = (opt.threads > 0) ? opt.threads : std::max(1u, concurrency);
         const uint32_t leaf_count = static_cast<uint32_t>(info.leaves.size());
+
+        auto run_decode_parallel = [&](auto fn) {
+            if (num_threads <= 1 || leaf_count <= 1) {
+                for (uint32_t i = 0; i < leaf_count; ++i) fn(i);
+            } else {
+                const uint32_t actual_threads = std::min(num_threads, leaf_count);
+                std::vector<std::thread> workers;
+                workers.reserve(actual_threads);
+                std::exception_ptr first_exc = nullptr;
+                std::mutex exc_mtx;
+                for (uint32_t t = 0; t < actual_threads; ++t) {
+                    const uint32_t start_i = (leaf_count * t) / actual_threads;
+                    const uint32_t end_i   = (leaf_count * (t + 1)) / actual_threads;
+                    workers.emplace_back([&, start_i, end_i]() {
+                        try {
+                            for (uint32_t i = start_i; i < end_i; ++i) fn(i);
+                        } catch (...) {
+                            std::lock_guard<std::mutex> lk(exc_mtx);
+                            if (!first_exc) first_exc = std::current_exception();
+                        }
+                    });
+                }
+                for (auto& w : workers) if (w.joinable()) w.join();
+                if (first_exc) std::rethrow_exception(first_exc);
+            }
+        };
+
+        // Validate leaf codecs against container bit depth
+        for (const auto& leaf : info.leaves) {
+            if (bytes_per_sample > 1 &&
+                (leaf.codec == OXADEL_CODEC_WAVELET || leaf.codec == OXADEL_CODEC_PALETTE)) {
+                throw std::runtime_error("wavelet and palette tiles are only valid for 8-bit depth");
+            }
+            if (leaf.codec != OXADEL_CODEC_WAVELET && leaf.codec != OXADEL_CODEC_PALETTE &&
+                leaf.codec != OXADEL_CODEC_PREDICTIVE && leaf.codec != OXADEL_CODEC_RAW) {
+                throw std::runtime_error("unknown leaf tile codec");
+            }
+        }
 
         if ((color_space == OXADEL_COLOR_YCOCG_R || color_space == OXADEL_COLOR_RGB || color_space == OXADEL_COLOR_YCBCR_444) && (h.channels == 3 || h.channels == 4)) {
             std::vector<int16_t> y_plane(total_pixels);
@@ -1260,41 +1338,30 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 }
             };
 
-            if (num_threads <= 1 || leaf_count <= 1) {
-                for (size_t i = 0; i < leaf_count; ++i) decode_leaf_ycocg(i);
-            } else {
-                const uint32_t actual_threads = std::min(num_threads, leaf_count);
-                std::vector<std::thread> workers;
-                for (uint32_t t = 0; t < actual_threads; ++t) {
-                    const uint32_t start_i = (leaf_count * t) / actual_threads;
-                    const uint32_t end_i   = (leaf_count * (t + 1)) / actual_threads;
-                    workers.emplace_back([&, start_i, end_i]() {
-                        for (uint32_t i = start_i; i < end_i; ++i) decode_leaf_ycocg(i);
-                    });
-                }
-                for (auto& w : workers) if (w.joinable()) w.join();
-            }
+            run_decode_parallel(decode_leaf_ycocg);
 
-            if (color_space == OXADEL_COLOR_YCOCG_R) {
-                oxadel::color::ycocg_r_to_rgb(y_plane.data(), co_plane.data(), cg_plane.data(),
-                                              h.channels == 4 ? alpha_plane.data() : nullptr,
-                                              total_pixels, h.channels, pixel_buf);
-            } else if (color_space == OXADEL_COLOR_RGB) {
-                for (size_t p = 0; p < total_pixels; ++p) {
-                    pixel_buf[p * h.channels + 0] = static_cast<uint8_t>(std::clamp<int16_t>(y_plane[p] + 128, 0, 255));
-                    pixel_buf[p * h.channels + 1] = static_cast<uint8_t>(std::clamp<int16_t>(co_plane[p] + 128, 0, 255));
-                    pixel_buf[p * h.channels + 2] = static_cast<uint8_t>(std::clamp<int16_t>(cg_plane[p] + 128, 0, 255));
-                    if (h.channels == 4) pixel_buf[p * h.channels + 3] = alpha_plane[p];
-                }
-            } else if (color_space == OXADEL_COLOR_YCBCR_444) {
-                for (size_t p = 0; p < total_pixels; ++p) {
-                    const int32_t y = static_cast<int32_t>(y_plane[p]) + 128;
-                    const int32_t cb = static_cast<int32_t>(co_plane[p]);
-                    const int32_t cr = static_cast<int32_t>(cg_plane[p]);
-                    pixel_buf[p * h.channels + 0] = static_cast<uint8_t>(std::clamp<int32_t>(y + ((359 * cr) >> 8), 0, 255));
-                    pixel_buf[p * h.channels + 1] = static_cast<uint8_t>(std::clamp<int32_t>(y - ((88 * cb + 183 * cr) >> 8), 0, 255));
-                    pixel_buf[p * h.channels + 2] = static_cast<uint8_t>(std::clamp<int32_t>(y + ((454 * cb) >> 8), 0, 255));
-                    if (h.channels == 4) pixel_buf[p * h.channels + 3] = alpha_plane[p];
+            if (bytes_per_sample == 1) {
+                if (color_space == OXADEL_COLOR_YCOCG_R) {
+                    oxadel::color::ycocg_r_to_rgb(y_plane.data(), co_plane.data(), cg_plane.data(),
+                                                  h.channels == 4 ? alpha_plane.data() : nullptr,
+                                                  total_pixels, h.channels, pixel_buf);
+                } else if (color_space == OXADEL_COLOR_RGB) {
+                    for (size_t p = 0; p < total_pixels; ++p) {
+                        pixel_buf[p * h.channels + 0] = static_cast<uint8_t>(std::clamp<int16_t>(y_plane[p] + 128, 0, 255));
+                        pixel_buf[p * h.channels + 1] = static_cast<uint8_t>(std::clamp<int16_t>(co_plane[p] + 128, 0, 255));
+                        pixel_buf[p * h.channels + 2] = static_cast<uint8_t>(std::clamp<int16_t>(cg_plane[p] + 128, 0, 255));
+                        if (h.channels == 4) pixel_buf[p * h.channels + 3] = alpha_plane[p];
+                    }
+                } else if (color_space == OXADEL_COLOR_YCBCR_444) {
+                    for (size_t p = 0; p < total_pixels; ++p) {
+                        const int32_t y = static_cast<int32_t>(y_plane[p]) + 128;
+                        const int32_t cb = static_cast<int32_t>(co_plane[p]);
+                        const int32_t cr = static_cast<int32_t>(cg_plane[p]);
+                        pixel_buf[p * h.channels + 0] = static_cast<uint8_t>(std::clamp<int32_t>(y + ((359 * cr) >> 8), 0, 255));
+                        pixel_buf[p * h.channels + 1] = static_cast<uint8_t>(std::clamp<int32_t>(y - ((88 * cb + 183 * cr) >> 8), 0, 255));
+                        pixel_buf[p * h.channels + 2] = static_cast<uint8_t>(std::clamp<int32_t>(y + ((454 * cb) >> 8), 0, 255));
+                        if (h.channels == 4) pixel_buf[p * h.channels + 3] = alpha_plane[p];
+                    }
                 }
             }
 
@@ -1316,6 +1383,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     }
                 } else if (leaf.codec == OXADEL_CODEC_RAW) {
                     const size_t row_bytes = static_cast<size_t>(leaf.w) * h.channels * bytes_per_sample;
+                    if (pl.size() < row_bytes * leaf.h) {
+                        throw std::runtime_error("truncated raw tile payload in YCoCg-R/RGB/444");
+                    }
                     const uint8_t* src = pl.data();
                     for (uint32_t ly = 0; ly < leaf.h; ++ly) {
                         std::memcpy(dst_tile + static_cast<size_t>(ly) * stride, src + static_cast<size_t>(ly) * row_bytes, row_bytes);
@@ -1324,6 +1394,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
             }
 
         } else if (color_space == OXADEL_COLOR_YCBCR_420 && (h.channels == 3 || h.channels == 4)) {
+            if (bytes_per_sample != 1) {
+                throw std::runtime_error("YCbCr 4:2:0 only supports 8-bit depth");
+            }
             const size_t total_pix = static_cast<size_t>(h.width) * h.height;
             const uint32_t cw = (h.width + 1) / 2;
             const uint32_t ch = (h.height + 1) / 2;
@@ -1341,7 +1414,11 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     const uint32_t ch_leaf = (leaf.h + 1) / 2;
                     const uint32_t cx0 = leaf.x / 2;
                     const uint32_t cy0 = leaf.y / 2;
-                    const uint32_t total_cw = (h.width + 1) / 2;
+                    const uint32_t total_cw = cw;
+                    if (cx0 > total_cw || cw_leaf > total_cw - cx0 ||
+                        cy0 > ch || ch_leaf > ch - cy0) {
+                        throw std::runtime_error("YCbCr 4:2:0 leaf chroma bounds overflow");
+                    }
 
                     const unsigned lvl_y = calculate_levels(leaf.w, leaf.h, 5);
                     const unsigned lvl_c = calculate_levels(cw_leaf, ch_leaf, 4);
@@ -1351,14 +1428,14 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     auto bands_cr = oxadel::wavelet::compute_subband_layout(cw_leaf, ch_leaf, lvl_c);
 
                     std::vector<std::vector<oxadel::wavelet::SubbandRect>> all_bands = {bands_y, bands_cb, bands_cr};
-                    std::vector<int32_t> coefs_y(leaf.w * leaf.h);
-                    std::vector<int32_t> coefs_cb(cw_leaf * ch_leaf);
-                    std::vector<int32_t> coefs_cr(cw_leaf * ch_leaf);
+                    std::vector<int32_t> coefs_y(static_cast<size_t>(leaf.w) * leaf.h);
+                    std::vector<int32_t> coefs_cb(static_cast<size_t>(cw_leaf) * ch_leaf);
+                    std::vector<int32_t> coefs_cr(static_cast<size_t>(cw_leaf) * ch_leaf);
                     std::vector<int32_t> coefs_a;
 
                     std::vector<int32_t*> out_planes = {coefs_y.data(), coefs_cb.data(), coefs_cr.data()};
                     if (h.channels == 4) {
-                        coefs_a.resize(leaf.w * leaf.h);
+                        coefs_a.resize(static_cast<size_t>(leaf.w) * leaf.h);
                         auto bands_a = oxadel::wavelet::compute_subband_layout(leaf.w, leaf.h, lvl_y);
                         all_bands.push_back(bands_a);
                         out_planes.push_back(coefs_a.data());
@@ -1368,14 +1445,14 @@ oxadel_status oxadel_decode(const uint8_t* data,
                         throw std::runtime_error("failed to decode wavelet planes");
                     }
 
-                    const uint8_t leaf_q = (leaf.flags > 0) ? leaf.flags : h.quality;
+                    const uint8_t leaf_q = (leaf.flags > 0 && leaf.flags <= 100) ? leaf.flags : h.quality;
                     oxadel::wavelet::dequantize_subbands(coefs_y.data(), bands_y, leaf_q, false);
                     oxadel::wavelet::dequantize_subbands(coefs_cb.data(), bands_cb, leaf_q, true);
                     oxadel::wavelet::dequantize_subbands(coefs_cr.data(), bands_cr, leaf_q, true);
 
-                    std::vector<int16_t> inv_y(leaf.w * leaf.h);
-                    std::vector<int16_t> inv_cb(cw_leaf * ch_leaf);
-                    std::vector<int16_t> inv_cr(cw_leaf * ch_leaf);
+                    std::vector<int16_t> inv_y(static_cast<size_t>(leaf.w) * leaf.h);
+                    std::vector<int16_t> inv_cb(static_cast<size_t>(cw_leaf) * ch_leaf);
+                    std::vector<int16_t> inv_cr(static_cast<size_t>(cw_leaf) * ch_leaf);
 
                     oxadel::wavelet::inverse_2d(coefs_y.data(), leaf.w, leaf.h, false, inv_y.data(), lvl_y);
                     oxadel::wavelet::inverse_2d(coefs_cb.data(), cw_leaf, ch_leaf, false, inv_cb.data(), lvl_c);
@@ -1397,7 +1474,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     }
 
                     if (h.channels == 4) {
-                        std::vector<int16_t> inv_a(leaf.w * leaf.h);
+                        std::vector<int16_t> inv_a(static_cast<size_t>(leaf.w) * leaf.h);
                         oxadel::wavelet::inverse_2d(coefs_a.data(), leaf.w, leaf.h, true, inv_a.data(), lvl_y);
                         for (uint32_t ly = 0; ly < leaf.h; ++ly) {
                             const size_t dst_start = static_cast<size_t>(leaf.y + ly) * h.width + leaf.x;
@@ -1412,20 +1489,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 }
             };
 
-            if (num_threads <= 1 || leaf_count <= 1) {
-                for (size_t i = 0; i < leaf_count; ++i) decode_leaf_ycbcr(i);
-            } else {
-                const uint32_t actual_threads = std::min(num_threads, leaf_count);
-                std::vector<std::thread> workers;
-                for (uint32_t t = 0; t < actual_threads; ++t) {
-                    const uint32_t start_i = (leaf_count * t) / actual_threads;
-                    const uint32_t end_i   = (leaf_count * (t + 1)) / actual_threads;
-                    workers.emplace_back([&, start_i, end_i]() {
-                        for (uint32_t i = start_i; i < end_i; ++i) decode_leaf_ycbcr(i);
-                    });
-                }
-                for (auto& w : workers) if (w.joinable()) w.join();
-            }
+            run_decode_parallel(decode_leaf_ycbcr);
 
             oxadel::color::ycbcr420_to_rgb(y_plane.data(), cb_sub.data(), cr_sub.data(),
                                            h.channels == 4 ? alpha_plane.data() : nullptr,
@@ -1440,7 +1504,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 const size_t stride = static_cast<size_t>(h.width) * h.channels;
 
                 if (leaf.codec == OXADEL_CODEC_PALETTE) {
-                    oxadel::palette::decode_palette_tile(pl.data(), pl.size(), dst_tile, leaf.w, leaf.h, stride, h.channels);
+                    if (!oxadel::palette::decode_palette_tile(pl.data(), pl.size(), dst_tile, leaf.w, leaf.h, stride, h.channels)) {
+                        throw std::runtime_error("failed to decode palette tile in YCbCr420");
+                    }
                 } else if (leaf.codec == OXADEL_CODEC_INTRA_DCT || leaf.codec == OXADEL_CODEC_PREDICTIVE) {
                     if (!oxadel::predictive::decode_tile(pl.data(), pl.size(), dst_tile, leaf.w, leaf.h,
                                                         stride, h.channels, 1)) {
@@ -1448,6 +1514,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     }
                 } else if (leaf.codec == OXADEL_CODEC_RAW) {
                     const size_t row_bytes = static_cast<size_t>(leaf.w) * h.channels;
+                    if (pl.size() < row_bytes * leaf.h) {
+                        throw std::runtime_error("truncated raw tile payload in YCbCr420");
+                    }
                     const uint8_t* src = pl.data();
                     for (uint32_t ly = 0; ly < leaf.h; ++ly) {
                         std::memcpy(dst_tile + static_cast<size_t>(ly) * stride, src + static_cast<size_t>(ly) * row_bytes, row_bytes);
@@ -1467,7 +1536,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     auto bands = oxadel::wavelet::compute_subband_layout(leaf.w, leaf.h, lvl);
 
                     std::vector<std::vector<oxadel::wavelet::SubbandRect>> all_bands = {bands};
-                    std::vector<int32_t> coefs(leaf.w * leaf.h);
+                    std::vector<int32_t> coefs(static_cast<size_t>(leaf.w) * leaf.h);
                     std::vector<int32_t*> out_planes = {coefs.data()};
 
                     if (!oxadel::entropy::decode_wavelet_planes(pl.data(), pl.size(), all_bands, out_planes, shared_cb_ptr)) {
@@ -1475,11 +1544,11 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     }
 
                     if (!rev) {
-                        const uint8_t leaf_q = (leaf.flags > 0) ? leaf.flags : h.quality;
+                        const uint8_t leaf_q = (leaf.flags > 0 && leaf.flags <= 100) ? leaf.flags : h.quality;
                         oxadel::wavelet::dequantize_subbands(coefs.data(), bands, leaf_q, false);
                     }
 
-                    std::vector<int16_t> inv(leaf.w * leaf.h);
+                    std::vector<int16_t> inv(static_cast<size_t>(leaf.w) * leaf.h);
                     oxadel::wavelet::inverse_2d(coefs.data(), leaf.w, leaf.h, rev, inv.data(), lvl);
 
                     for (uint32_t ly = 0; ly < leaf.h; ++ly) {
@@ -1501,6 +1570,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     }
                 } else {
                     const size_t row_bytes = static_cast<size_t>(leaf.w) * h.channels * bytes_per_sample;
+                    if (pl.size() < row_bytes * leaf.h) {
+                        throw std::runtime_error("truncated raw tile payload in direct/grayscale");
+                    }
                     const uint8_t* src = pl.data();
                     for (uint32_t ly = 0; ly < leaf.h; ++ly) {
                         uint8_t* dst_row = pixel_buf + static_cast<size_t>(leaf.y + ly) * h.width * h.channels * bytes_per_sample + static_cast<size_t>(leaf.x) * h.channels * bytes_per_sample;
@@ -1510,12 +1582,13 @@ oxadel_status oxadel_decode(const uint8_t* data,
             }
         }
 
-        // Boundary Deblocking Filter for tile seams at lower quality
-        if ((h.flags & 2) != 0 || (h.quality < 65 && (h.flags & 1) == 0)) {
-            oxadel::core::apply_deblock_filter(pixel_buf, h.width, h.height, h.channels, h.max_tile, h.quality);
+        // Boundary Deblocking Filter for actual quadtree leaf seams at lower quality (8-bit lossy)
+        if (bytes_per_sample == 1 && (h.flags & 1) == 0 &&
+            (opt.deblock != 0 || (h.flags & 2) != 0 || h.quality < 65)) {
+            oxadel::core::apply_deblock_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality);
         }
 
-        out_image->pixels = pixel_buf;
+        out_image->pixels = pixel_buf_guard.release();
         out_image->pixel_bytes = pixel_bytes;
         out_image->width = h.width;
         out_image->height = h.height;

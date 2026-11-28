@@ -11,13 +11,15 @@ from typing import Any, Dict, Optional, Union
 
 # Try loading native liboxadel
 _lib = None
-_lib_paths = [
-    Path(__file__).resolve().parent.parent / "liboxadel.so",
-    Path(__file__).resolve().parent / "liboxadel.so",
-    Path(__file__).resolve().parent.parent / "liboxif.so",
-    Path("/usr/local/lib/liboxadel.so"),
-    Path("/usr/lib/liboxadel.so"),
-]
+_lib_names = ["liboxadel.so", "liboxadel.dylib", "oxadel.dll", "liboxif.so"]
+_root_dir = Path(__file__).resolve().parent.parent
+_pkg_dir = Path(__file__).resolve().parent
+_lib_paths = []
+if os.environ.get("OXADEL_LIB_PATH"):
+    _lib_paths.append(Path(os.environ["OXADEL_LIB_PATH"]))
+for _base in (_root_dir, _pkg_dir, _root_dir / "cmake-build", _root_dir / "build", Path("/usr/local/lib"), Path("/usr/lib")):
+    for _name in _lib_names:
+        _lib_paths.append(_base / _name)
 
 for p in _lib_paths:
     if p.exists():
@@ -52,7 +54,7 @@ class _OxadelStatus(ctypes.Structure):
 
 class _OxadelImageView(ctypes.Structure):
     _fields_ = [
-        ("data", ctypes.c_char_p),
+        ("data", ctypes.c_void_p),
         ("width", ctypes.c_uint32),
         ("height", ctypes.c_uint32),
         ("channels", ctypes.c_uint8),
@@ -127,7 +129,7 @@ if _lib:
     _lib.oxadel_encode.restype = _OxadelStatus
 
     _lib.oxadel_decode.argtypes = [
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
         ctypes.POINTER(_OxadelDecodeOptions),
         ctypes.POINTER(_OxadelDecodedImage),
@@ -195,8 +197,9 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     else:
         raise TypeError("Expected PIL Image or OxadelImage")
 
+    raw_buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data) if not isinstance(data, bytes) else ctypes.create_string_buffer(data, len(data))
     view = _OxadelImageView()
-    view.data = data
+    view.data = ctypes.addressof(raw_buf)
     view.width = width
     view.height = height
     view.channels = channels
@@ -237,18 +240,22 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     return result
 
 
-def decode(data: bytes, threads: int = 0) -> OxadelImage:
+def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0) -> OxadelImage:
     """Decode an Oxadel (.oxd / .oxadel / legacy .oxy) byte stream."""
     if not _lib:
         raise RuntimeError("liboxadel native library not loaded")
+
+    if not isinstance(data, bytes):
+        data = bytes(data)
 
     opt = _OxadelDecodeOptions()
     _lib.oxadel_decode_options_init(ctypes.byref(opt))
     opt.threads = int(threads)
 
     out_img = _OxadelDecodedImage()
+    in_buf = ctypes.create_string_buffer(data, len(data))
 
-    status = _lib.oxadel_decode(data, len(data), ctypes.byref(opt), ctypes.byref(out_img))
+    status = _lib.oxadel_decode(ctypes.addressof(in_buf), len(data), ctypes.byref(opt), ctypes.byref(out_img))
     if status.code != 0:
         raise RuntimeError(f"Oxadel decoding failed: {status.message.decode('utf-8', errors='replace')}")
 

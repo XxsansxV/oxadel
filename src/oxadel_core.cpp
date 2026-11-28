@@ -175,7 +175,9 @@ void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>
         for (uint32_t ly = 0; ly < h; ly += step) {
             const uint8_t* row = img_data + static_cast<size_t>(y + ly) * img_stride + static_cast<size_t>(x) * channels;
             for (uint32_t lx = 0; lx < w; lx += step) {
-                const uint32_t lum = (row[lx * channels] * 77 + row[lx * channels + 1] * 150 + row[lx * channels + 2] * 29) >> 8;
+                const uint32_t lum = (channels >= 3)
+                    ? ((row[lx * channels] * 77 + row[lx * channels + 1] * 150 + row[lx * channels + 2] * 29) >> 8)
+                    : row[lx * channels];
                 sum += lum;
                 sum_sq += lum * lum;
                 count++;
@@ -320,13 +322,11 @@ Header read_header(const uint8_t* data, size_t size) {
         throw std::runtime_error("Oxadel header truncated");
     }
 
-    // Auto-detect Oxadel (OXAD), legacy OXIF, WIM3, or WIM2
+    // Accept Oxadel (OXAD) and legacy OXIF containers
     const bool is_oxad = (std::memcmp(data, "OXAD", 4) == 0);
     const bool is_oxif = (std::memcmp(data, "OXIF", 4) == 0);
-    const bool is_wim3 = (std::memcmp(data, "WIM3", 4) == 0);
-    const bool is_wim2 = (std::memcmp(data, "WIM2", 4) == 0);
 
-    if (!is_oxad && !is_oxif && !is_wim3 && !is_wim2) {
+    if (!is_oxad && !is_oxif) {
         throw std::runtime_error("not a valid Oxadel / OXIF container");
     }
 
@@ -368,6 +368,12 @@ Header read_header(const uint8_t* data, size_t size) {
     if (h.depth != 8 && h.depth != 10 && h.depth != 12 && h.depth != 16) {
         throw std::runtime_error("invalid bit depth");
     }
+    if (h.color_space > OXADEL_COLOR_YCBCR_420) {
+        throw std::runtime_error("invalid color space");
+    }
+    if (h.quality < 1 || h.quality > 100) {
+        throw std::runtime_error("invalid quality value");
+    }
     if (h.max_tile < 16 || h.max_tile > 4096) {
         throw std::runtime_error("invalid max_tile");
     }
@@ -381,16 +387,20 @@ Header read_header(const uint8_t* data, size_t size) {
 ContainerInfo parse_container(const uint8_t* data, size_t size) {
     Header h = read_header(data, size);
 
-    const uint64_t meta_start = kHeaderSize;
-    const uint64_t tree_start = meta_start + h.metadata_len;
-    const uint64_t shared_start = tree_start + h.tree_len;
-    const uint64_t table_start = shared_start + h.shared_table_len;
-    const uint64_t payload_start = table_start + static_cast<uint64_t>(h.leaf_count) * kRecordSize;
-    const uint64_t total_expected = payload_start + h.payload_len;
+    auto checked_advance = [size](uint64_t cur, uint64_t delta) -> uint64_t {
+        if (delta > size || cur > size - delta) {
+            throw std::runtime_error("Oxadel container payload truncated or section overflow");
+        }
+        return cur + delta;
+    };
 
-    if (size < total_expected) {
-        throw std::runtime_error("Oxadel container payload truncated");
-    }
+    const uint64_t meta_start    = kHeaderSize;
+    const uint64_t tree_start    = checked_advance(meta_start, h.metadata_len);
+    const uint64_t shared_start  = checked_advance(tree_start, h.tree_len);
+    const uint64_t table_start   = checked_advance(shared_start, h.shared_table_len);
+    const uint64_t records_bytes = static_cast<uint64_t>(h.leaf_count) * kRecordSize;
+    const uint64_t payload_start = checked_advance(table_start, records_bytes);
+    (void)checked_advance(payload_start, h.payload_len);
 
     ContainerInfo info;
     info.header = h;
@@ -421,7 +431,11 @@ ContainerInfo parse_container(const uint8_t* data, size_t size) {
         lf.packed_size = read32(r_ptr + 28);
         lf.crc32c = read32(r_ptr + 32);
 
-        if (lf.offset + lf.packed_size > h.payload_len) {
+        if (lf.w == 0 || lf.h == 0 || lf.x >= h.width || lf.y >= h.height ||
+            lf.w > h.width - lf.x || lf.h > h.height - lf.y) {
+            throw std::runtime_error("leaf record geometry out of image bounds");
+        }
+        if (lf.offset > h.payload_len || lf.packed_size > h.payload_len - lf.offset) {
             throw std::runtime_error("leaf record payload bounds overflow");
         }
     }
@@ -474,54 +488,92 @@ FormatType detect_format(const uint8_t* data, size_t size) {
     return FORMAT_UNKNOWN;
 }
 
-void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
-                          uint16_t max_tile, uint8_t quality) {
-    if (!pixels || quality >= 75 || width < 4 || height < 4 || max_tile < 16) return;
+namespace {
 
-    const int32_t thresh = 12 + (100 - quality) / 3;
-    const int32_t max_tc = std::max(1, (100 - quality) / 8);
+inline void deblock_vertical_seam(uint8_t* pixels, uint32_t width, uint8_t channels, uint8_t active_ch,
+                                  uint32_t bx, uint32_t y_start, uint32_t y_end,
+                                  int32_t thresh, int32_t max_tc) {
+    if (bx < 2 || bx + 1 >= width) return;
+    for (uint32_t y = y_start; y < y_end; ++y) {
+        uint8_t* row = pixels + (static_cast<size_t>(y) * width + bx) * channels;
+        for (uint8_t c = 0; c < active_ch; ++c) {
+            const int32_t p1 = row[-2 * static_cast<ptrdiff_t>(channels) + c];
+            const int32_t p0 = row[-1 * static_cast<ptrdiff_t>(channels) + c];
+            const int32_t q0 = row[0 * static_cast<ptrdiff_t>(channels) + c];
+            const int32_t q1 = row[1 * static_cast<ptrdiff_t>(channels) + c];
 
-    // 1. Deblock vertical tile boundaries
-    for (uint32_t bx = max_tile; bx < width; bx += max_tile) {
-        for (uint32_t y = 0; y < height; ++y) {
-            uint8_t* row = pixels + (static_cast<size_t>(y) * width + bx) * channels;
-            for (uint8_t c = 0; c < channels; ++c) {
-                const int32_t p1 = row[-2 * channels + c];
-                const int32_t p0 = row[-1 * channels + c];
-                const int32_t q0 = row[0 * channels + c];
-                const int32_t q1 = row[1 * channels + c];
-
-                const int32_t d = q0 - p0;
-                if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
-                    const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
-                    row[-1 * channels + c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
-                    row[0 * channels + c]  = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
-                }
+            const int32_t d = q0 - p0;
+            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
+                const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
+                row[-1 * static_cast<ptrdiff_t>(channels) + c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
+                row[0 * static_cast<ptrdiff_t>(channels) + c]  = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
             }
         }
     }
+}
 
-    // 2. Deblock horizontal tile boundaries
-    for (uint32_t by = max_tile; by < height; by += max_tile) {
-        for (uint32_t x = 0; x < width; ++x) {
-            uint8_t* col_top1 = pixels + (static_cast<size_t>(by - 2) * width + x) * channels;
-            uint8_t* col_top0 = pixels + (static_cast<size_t>(by - 1) * width + x) * channels;
-            uint8_t* col_bot0 = pixels + (static_cast<size_t>(by) * width + x) * channels;
-            uint8_t* col_bot1 = pixels + (static_cast<size_t>(by + 1) * width + x) * channels;
+inline void deblock_horizontal_seam(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels, uint8_t active_ch,
+                                    uint32_t by, uint32_t x_start, uint32_t x_end,
+                                    int32_t thresh, int32_t max_tc) {
+    if (by < 2 || by + 1 >= height) return;
+    for (uint32_t x = x_start; x < x_end; ++x) {
+        uint8_t* col_top1 = pixels + (static_cast<size_t>(by - 2) * width + x) * channels;
+        uint8_t* col_top0 = pixels + (static_cast<size_t>(by - 1) * width + x) * channels;
+        uint8_t* col_bot0 = pixels + (static_cast<size_t>(by) * width + x) * channels;
+        uint8_t* col_bot1 = pixels + (static_cast<size_t>(by + 1) * width + x) * channels;
 
-            for (uint8_t c = 0; c < channels; ++c) {
-                const int32_t p1 = col_top1[c];
-                const int32_t p0 = col_top0[c];
-                const int32_t q0 = col_bot0[c];
-                const int32_t q1 = col_bot1[c];
+        for (uint8_t c = 0; c < active_ch; ++c) {
+            const int32_t p1 = col_top1[c];
+            const int32_t p0 = col_top0[c];
+            const int32_t q0 = col_bot0[c];
+            const int32_t q1 = col_bot1[c];
 
-                const int32_t d = q0 - p0;
-                if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
-                    const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
-                    col_top0[c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
-                    col_bot0[c] = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
-                }
+            const int32_t d = q0 - p0;
+            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
+                const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
+                col_top0[c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
+                col_bot0[c] = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
             }
+        }
+    }
+}
+
+} // namespace
+
+void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
+                          uint16_t max_tile, uint8_t quality) {
+    if (!pixels || quality >= 75 || width < 4 || height < 4 || max_tile < 16 || channels == 0) return;
+
+    const int32_t thresh = 12 + (100 - quality) / 3;
+    const int32_t max_tc = std::max(1, (100 - quality) / 8);
+    const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
+
+    for (uint32_t bx = max_tile; bx + 1 < width; bx += max_tile) {
+        deblock_vertical_seam(pixels, width, channels, active_ch, bx, 0, height, thresh, max_tc);
+    }
+    for (uint32_t by = max_tile; by + 1 < height; by += max_tile) {
+        deblock_horizontal_seam(pixels, width, height, channels, active_ch, by, 0, width, thresh, max_tc);
+    }
+}
+
+void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
+                          const std::vector<LeafRecord>& leaves, uint8_t quality) {
+    if (!pixels || quality >= 75 || width < 4 || height < 4 || channels == 0 || leaves.size() <= 1) return;
+
+    const int32_t thresh = 12 + (100 - quality) / 3;
+    const int32_t max_tc = std::max(1, (100 - quality) / 8);
+    const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
+
+    // Every internal seam between tiles is the left edge (leaf.x > 0) or top edge (leaf.y > 0)
+    // of a leaf, so iterating over leaf left/top edges filters each actual tile seam once.
+    for (const auto& leaf : leaves) {
+        const uint32_t y_end = std::min(height, leaf.y + leaf.h);
+        const uint32_t x_end = std::min(width, leaf.x + leaf.w);
+        if (leaf.x >= 2 && leaf.x + 1 < width) {
+            deblock_vertical_seam(pixels, width, channels, active_ch, leaf.x, leaf.y, y_end, thresh, max_tc);
+        }
+        if (leaf.y >= 2 && leaf.y + 1 < height) {
+            deblock_horizontal_seam(pixels, width, height, channels, active_ch, leaf.y, leaf.x, x_end, thresh, max_tc);
         }
     }
 }

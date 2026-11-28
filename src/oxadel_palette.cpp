@@ -400,18 +400,18 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
 
 namespace {
 
-bool unpack_palette_indices(const uint8_t* body, size_t body_size, const uint8_t* full_data, size_t full_size,
+bool unpack_palette_indices(const uint8_t* body, size_t body_size,
                             uint16_t num_cols, uint32_t w, uint32_t h, uint8_t* out_indices) {
     if (!body || body_size < 1 || !out_indices) return false;
     const uint8_t enc_mode = body[0];
     const size_t total_px = static_cast<size_t>(w) * h;
+    const uint8_t* const body_end = body + body_size;
 
     if (enc_mode == 0) {
         // Mode 0: RLE
         const uint8_t* rle_ptr = body + 1;
-        const uint8_t* rle_end = full_data + full_size;
         size_t out_px = 0;
-        while (rle_ptr + 2 <= rle_end && out_px < total_px) {
+        while (rle_ptr + 2 <= body_end && out_px < total_px) {
             const size_t count = static_cast<size_t>(*rle_ptr++) + 1;
             const uint8_t idx = *rle_ptr++;
             if (idx >= num_cols) return false;
@@ -424,13 +424,11 @@ bool unpack_palette_indices(const uint8_t* body, size_t body_size, const uint8_t
         // Mode 1: Raw
         if (body_size - 1 < total_px) return false;
         std::memcpy(out_indices, body + 1, total_px);
-        return true;
     } else if (enc_mode == 2) {
         // Mode 2: Row-Copy Match Packed (Screen Content Mode)
         const uint8_t* p = body + 1;
-        const uint8_t* end_p = full_data + full_size;
         for (uint32_t y = 0; y < h; ++y) {
-            if (p >= end_p) return false;
+            if (p >= body_end) return false;
             const uint8_t tag = *p++;
             uint8_t* cur_row = out_indices + static_cast<size_t>(y) * w;
             if (tag == 0xFF) {
@@ -440,7 +438,7 @@ bool unpack_palette_indices(const uint8_t* body, size_t body_size, const uint8_t
                 if (num_cols <= 4) {
                     uint32_t x = 0;
                     while (x + 4 <= w) {
-                        if (p >= end_p) return false;
+                        if (p >= body_end) return false;
                         const uint8_t b = *p++;
                         cur_row[x + 0] = b & 3;
                         cur_row[x + 1] = (b >> 2) & 3;
@@ -449,41 +447,48 @@ bool unpack_palette_indices(const uint8_t* body, size_t body_size, const uint8_t
                         x += 4;
                     }
                     while (x < w) {
-                        if (p >= end_p) return false;
+                        if (p >= body_end) return false;
                         cur_row[x++] = *p++;
                     }
                 } else if (num_cols <= 16) {
                     uint32_t x = 0;
                     while (x + 2 <= w) {
-                        if (p >= end_p) return false;
+                        if (p >= body_end) return false;
                         const uint8_t b = *p++;
                         cur_row[x + 0] = b & 0xF;
                         cur_row[x + 1] = (b >> 4) & 0xF;
                         x += 2;
                     }
                     while (x < w) {
-                        if (p >= end_p) return false;
+                        if (p >= body_end) return false;
                         cur_row[x++] = *p++;
                     }
                 } else {
-                    if (p + w > end_p) return false;
+                    if (static_cast<size_t>(body_end - p) < w) return false;
                     std::memcpy(cur_row, p, w);
                     p += w;
                 }
             }
         }
-        return true;
     } else if (enc_mode == 3) {
         // Mode 3: LZ Match Coder (Screen Content Mode)
-        return lz::decode(body + 1, body_size - 1, out_indices, total_px);
+        if (!lz::decode(body + 1, body_size - 1, out_indices, total_px)) {
+            return false;
+        }
+    } else {
+        return false;
     }
-    return false;
+
+    for (size_t i = 0; i < total_px; ++i) {
+        if (out_indices[i] >= num_cols) return false;
+    }
+    return true;
 }
 
 } // namespace
 
 bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels) {
-    if (!data || size < 2 + channels || !dst || w == 0 || h == 0 || channels == 0) return false;
+    if (!data || channels == 0 || channels > 4 || size < static_cast<size_t>(2) + channels || !dst || w == 0 || h == 0) return false;
 
     const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
@@ -510,7 +515,7 @@ bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_
 
     const size_t total_px = static_cast<size_t>(w) * h;
     std::vector<uint8_t> indices(total_px);
-    if (!unpack_palette_indices(body, body_size, data, size, num_cols, w, h, indices.data())) {
+    if (!unpack_palette_indices(body, body_size, num_cols, w, h, indices.data())) {
         return false;
     }
 
@@ -529,7 +534,8 @@ bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_
 bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
                                int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane, uint8_t* a_plane,
                                uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint32_t full_w, uint8_t channels) {
-    if (!data || size < 2 + channels || !y_plane || !co_plane || !cg_plane || w == 0 || h == 0) return false;
+    if (!data || channels < 3 || channels > 4 || size < static_cast<size_t>(2) + channels ||
+        !y_plane || !co_plane || !cg_plane || w == 0 || h == 0) return false;
 
     const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
@@ -581,7 +587,7 @@ bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
 
     const size_t total_px = static_cast<size_t>(w) * h;
     std::vector<uint8_t> indices(total_px);
-    if (!unpack_palette_indices(body, body_size, data, size, num_cols, w, h, indices.data())) {
+    if (!unpack_palette_indices(body, body_size, num_cols, w, h, indices.data())) {
         return false;
     }
 
@@ -606,7 +612,8 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
                                   uint8_t* y_plane, uint8_t* cb_sub, uint8_t* cr_sub, uint8_t* a_plane,
                                   uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
                                   uint32_t full_w, uint32_t full_cw, uint8_t channels) {
-    if (!data || size < 2 + channels || !y_plane || !cb_sub || !cr_sub || w == 0 || h == 0) return false;
+    if (!data || channels < 3 || channels > 4 || size < static_cast<size_t>(2) + channels ||
+        !y_plane || !cb_sub || !cr_sub || w == 0 || h == 0) return false;
 
     const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
@@ -659,7 +666,7 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
 
     const size_t total_px = static_cast<size_t>(w) * h;
     std::vector<uint8_t> indices(total_px);
-    if (!unpack_palette_indices(body, body_size, data, size, num_cols, w, h, indices.data())) {
+    if (!unpack_palette_indices(body, body_size, num_cols, w, h, indices.data())) {
         return false;
     }
 

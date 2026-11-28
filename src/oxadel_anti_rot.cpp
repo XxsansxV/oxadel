@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <mutex>
 
 namespace oxadel::anti_rot {
 
@@ -16,20 +17,20 @@ namespace {
 // GF(2^8) with polynomial 0x11D (x^8 + x^4 + x^3 + x^2 + 1)
 uint8_t gf_exp[512];
 uint8_t gf_log[256];
-bool gf_initialized = false;
+std::once_flag gf_once;
 
 void init_gf() {
-    if (gf_initialized) return;
-    uint32_t x = 1;
-    for (int i = 0; i < 255; ++i) {
-        gf_exp[i] = static_cast<uint8_t>(x);
-        gf_exp[i + 255] = static_cast<uint8_t>(x);
-        gf_log[x] = static_cast<uint8_t>(i);
-        x <<= 1;
-        if (x & 0x100) x ^= 0x11D;
-    }
-    gf_log[0] = 0; // undefined, safe sentinel
-    gf_initialized = true;
+    std::call_once(gf_once, []() {
+        uint32_t x = 1;
+        for (int i = 0; i < 255; ++i) {
+            gf_exp[i] = static_cast<uint8_t>(x);
+            gf_exp[i + 255] = static_cast<uint8_t>(x);
+            gf_log[x] = static_cast<uint8_t>(i);
+            x <<= 1;
+            if (x & 0x100) x ^= 0x11D;
+        }
+        gf_log[0] = 0; // undefined, safe sentinel
+    });
 }
 
 inline uint8_t gf_mul(uint8_t a, uint8_t b) {
@@ -104,6 +105,7 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
     init_gf();
     was_repaired = false;
     const size_t total_tiles = payloads.size();
+    if (expected_crcs.size() != total_tiles) return false;
     if (total_tiles == 0) return true;
 
     // Check which tiles are damaged
@@ -128,30 +130,51 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
     const uint8_t* ptr = parity_data;
     const uint8_t* end = parity_data + parity_size;
 
-    const uint32_t num_stripes = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+    const uint32_t num_stripes = static_cast<uint32_t>(ptr[0]) |
+                                 (static_cast<uint32_t>(ptr[1]) << 8) |
+                                 (static_cast<uint32_t>(ptr[2]) << 16) |
+                                 (static_cast<uint32_t>(ptr[3]) << 24);
     ptr += 4;
 
+    const uint64_t expected_stripes = (total_tiles + kStripeSize - 1) / kStripeSize;
+    if (num_stripes == 0 || num_stripes > expected_stripes) return false;
+
     for (uint32_t s = 0; s < num_stripes; ++s) {
-        if (ptr + 8 > end) return false;
-        const uint32_t count = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+        if (static_cast<size_t>(end - ptr) < 8) return false;
+        const uint32_t count = static_cast<uint32_t>(ptr[0]) |
+                               (static_cast<uint32_t>(ptr[1]) << 8) |
+                               (static_cast<uint32_t>(ptr[2]) << 16) |
+                               (static_cast<uint32_t>(ptr[3]) << 24);
         ptr += 4;
-        const uint32_t max_len = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+        const uint32_t max_len = static_cast<uint32_t>(ptr[0]) |
+                                 (static_cast<uint32_t>(ptr[1]) << 8) |
+                                 (static_cast<uint32_t>(ptr[2]) << 16) |
+                                 (static_cast<uint32_t>(ptr[3]) << 24);
         ptr += 4;
 
-        if (ptr + count * 4 > end) return false;
+        const uint64_t start_idx_64 = static_cast<uint64_t>(s) * kStripeSize;
+        if (count == 0 || count > kStripeSize || start_idx_64 >= total_tiles ||
+            count > total_tiles - start_idx_64) {
+            return false;
+        }
+        const uint32_t start_idx = static_cast<uint32_t>(start_idx_64);
+
+        if (static_cast<size_t>(end - ptr) < static_cast<size_t>(count) * 4) return false;
         std::vector<uint32_t> orig_lens(count);
         for (uint32_t j = 0; j < count; ++j) {
-            orig_lens[j] = ptr[0] | (ptr[1] << 8) | (ptr[2] << 16) | (ptr[3] << 24);
+            orig_lens[j] = static_cast<uint32_t>(ptr[0]) |
+                           (static_cast<uint32_t>(ptr[1]) << 8) |
+                           (static_cast<uint32_t>(ptr[2]) << 16) |
+                           (static_cast<uint32_t>(ptr[3]) << 24);
             ptr += 4;
+            if (orig_lens[j] > max_len) return false;
         }
 
-        if (ptr + max_len * 2 > end) return false;
+        if (static_cast<size_t>(end - ptr) < static_cast<size_t>(max_len) * 2) return false;
         const uint8_t* p0 = ptr;
         ptr += max_len;
         const uint8_t* p1 = ptr;
         ptr += max_len;
-
-        const uint32_t start_idx = s * kStripeSize;
 
         std::vector<uint32_t> damaged_in_stripe;
         for (uint32_t j = 0; j < count; ++j) {
@@ -239,6 +262,10 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
             damaged[full_b] = false;
             was_repaired = true;
         }
+    }
+
+    for (size_t i = 0; i < total_tiles; ++i) {
+        if (damaged[i]) return false;
     }
 
     return true;

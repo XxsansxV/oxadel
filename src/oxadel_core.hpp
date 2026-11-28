@@ -105,6 +105,9 @@ FormatType detect_format(const uint8_t* data, size_t size);
 void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
                           uint16_t max_tile, uint8_t quality);
 
+void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
+                          const std::vector<LeafRecord>& leaves, uint8_t quality);
+
 std::vector<uint8_t> write_header(const Header& h);
 Header read_header(const uint8_t* data, size_t size);
 

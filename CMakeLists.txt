@@ -3,6 +3,35 @@ project(wimf VERSION 2.2.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+find_package(Threads REQUIRED)
+
+add_library(oxadel
+    src/oxadel_core.cpp
+    src/oxadel_color.cpp
+    src/oxadel_wavelet.cpp
+    src/oxadel_entropy.cpp
+    src/oxadel_anti_rot.cpp
+    src/oxadel_palette.cpp
+    src/oxadel_predictive.cpp
+    src/oxadel_c.cpp)
+add_library(OXADEL::oxadel ALIAS oxadel)
+target_compile_features(oxadel PUBLIC cxx_std_17)
+target_include_directories(oxadel
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(oxadel PRIVATE Threads::Threads)
+set_target_properties(oxadel PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
+    VERSION 1.0.0
+    SOVERSION 1)
+if(BUILD_SHARED_LIBS)
+    target_compile_definitions(oxadel PRIVATE OXADEL_BUILDING_DLL PUBLIC OXADEL_SHARED)
+endif()
 
 add_library(wimf src/wimf_c.cpp src/v2_core.cpp src/v3_core.cpp src/v3_wavelet.cpp
     src/v2_simd.cpp src/v2_simd_avx2.cpp src/v2_simd_neon.cpp src/v2_simd_crc.cpp
@@ -128,6 +157,21 @@ if(WIMF_BUILD_TESTS)
     add_executable(wimf_c_api_test tests/cpp/test_c_api.c)
     target_link_libraries(wimf_c_api_test PRIVATE WIMF::wimf)
     add_test(NAME wimf_c_api_roundtrip COMMAND wimf_c_api_test)
+
+    add_executable(oxadel_abi_matrix_test tests/test_abi_matrix.cpp)
+    target_compile_features(oxadel_abi_matrix_test PRIVATE cxx_std_17)
+    target_link_libraries(oxadel_abi_matrix_test PRIVATE OXADEL::oxadel)
+    add_test(NAME oxadel_abi_matrix COMMAND oxadel_abi_matrix_test)
+
+    add_executable(oxadel_palette_test tests/test_oxadel_palette.cpp src/oxadel_palette.cpp)
+    target_compile_features(oxadel_palette_test PRIVATE cxx_std_17)
+    target_include_directories(oxadel_palette_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME oxadel_palette COMMAND oxadel_palette_test)
+
+    add_executable(oxadel_fuzz_parser_test tests/cpp/fuzz_oxadel_parser.cpp)
+    target_compile_features(oxadel_fuzz_parser_test PRIVATE cxx_std_17)
+    target_link_libraries(oxadel_fuzz_parser_test PRIVATE OXADEL::oxadel)
+    add_test(NAME oxadel_fuzz_parser COMMAND oxadel_fuzz_parser_test)
     # SIMD kernels are internal to the shared library (hidden visibility), so
     # these tests compile the kernel translation units directly instead of
     # linking WIMF::wimf. Two variants run on every platform: one built exactly
@@ -158,11 +202,11 @@ if(WIMF_BUILD_TESTS)
     endif()
 endif()
 
-install(TARGETS wimf EXPORT WIMFTargets
+install(TARGETS wimf oxadel EXPORT WIMFTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES src/wimf_c.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES src/wimf_c.h include/oxadel.h include/oxif.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/wimf)
 install(FILES third_party/zstd/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/wimf/licenses
         RENAME Zstandard-LICENSE)

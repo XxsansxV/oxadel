@@ -34,6 +34,7 @@ dependencies = [
 ]
 
 [project.scripts]
+oxadel = "oxadel.commands:main"
 wimf = "wimf.commands:main"
 wimf-studio = "wimf.studio_cli:main"
 wimf-convert = "wimf.cli:main"
@@ -50,11 +51,12 @@ wimf-cat = "wimf.cat:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["wimf*"]
+include = ["wimf*", "oxadel*", "oxif*"]
 
 # ── pytest ────────────────────────────────────────────────────────────[...]
 [tool.pytest.ini_options]
-testpaths = ["wimf"]
+pythonpath = ["."]
+testpaths = ["wimf", "tests/oxadel"]
 
 # ── ruff ──────────────────────────────────────────────────────────────[...]
 [tool.ruff]

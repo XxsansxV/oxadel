@@ -93,40 +93,44 @@ void lift97_forward_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* s
     for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[2 * n];
     for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[2 * n + 1];
 
+    auto mul_shift = [](int32_t coeff, int64_t val) -> int32_t {
+        return static_cast<int32_t>((static_cast<int64_t>(coeff) * val + kRound) >> kShift);
+    };
+
     // 1. Predict 1: d[n] += (alpha * (s[n] + s[n+1]) + kRound) >> kShift
     for (size_t n = 0; n < n_odd; ++n) {
-        const int32_t s0 = scratch_s[n];
-        const int32_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
-        scratch_d[n] += (kAlpha * (s0 + s1) + kRound) >> kShift;
+        const int64_t s0 = scratch_s[n];
+        const int64_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
+        scratch_d[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_d[n]) + mul_shift(kAlpha, s0 + s1));
     }
 
     // 2. Update 1: s[n] += (beta * (d[n-1] + d[n]) + kRound) >> kShift
     for (size_t n = 0; n < n_even; ++n) {
-        const int32_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
-        const int32_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] += (kBeta * (d0 + d1) + kRound) >> kShift;
+        const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
+        const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
+        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) + mul_shift(kBeta, d0 + d1));
     }
 
     // 3. Predict 2: d[n] += (gamma * (s[n] + s[n+1]) + kRound) >> kShift
     for (size_t n = 0; n < n_odd; ++n) {
-        const int32_t s0 = scratch_s[n];
-        const int32_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
-        scratch_d[n] += (kGamma * (s0 + s1) + kRound) >> kShift;
+        const int64_t s0 = scratch_s[n];
+        const int64_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
+        scratch_d[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_d[n]) + mul_shift(kGamma, s0 + s1));
     }
 
     // 4. Update 2: s[n] += (delta * (d[n-1] + d[n]) + kRound) >> kShift
     for (size_t n = 0; n < n_even; ++n) {
-        const int32_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
-        const int32_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] += (kDelta * (d0 + d1) + kRound) >> kShift;
+        const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
+        const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
+        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) + mul_shift(kDelta, d0 + d1));
     }
 
     // 5. Scale: s[n] *= K, d[n] *= 1/K
     for (size_t n = 0; n < n_even; ++n) {
-        scratch_s[n] = (scratch_s[n] * kK + kRound) >> kShift;
+        scratch_s[n] = mul_shift(kK, scratch_s[n]);
     }
     for (size_t n = 0; n < n_odd; ++n) {
-        scratch_d[n] = (scratch_d[n] * kIK + kRound) >> kShift;
+        scratch_d[n] = mul_shift(kIK, scratch_d[n]);
     }
 
     // Pack: low subband first, then high subband
@@ -142,40 +146,44 @@ void lift97_inverse_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* s
     for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[n];
     for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[n_even + n];
 
+    auto mul_shift = [](int32_t coeff, int64_t val) -> int32_t {
+        return static_cast<int32_t>((static_cast<int64_t>(coeff) * val + kRound) >> kShift);
+    };
+
     // 1. Unscale: s[n] *= 1/K, d[n] *= K
     for (size_t n = 0; n < n_even; ++n) {
-        scratch_s[n] = (scratch_s[n] * kIK + kRound) >> kShift;
+        scratch_s[n] = mul_shift(kIK, scratch_s[n]);
     }
     for (size_t n = 0; n < n_odd; ++n) {
-        scratch_d[n] = (scratch_d[n] * kK + kRound) >> kShift;
+        scratch_d[n] = mul_shift(kK, scratch_d[n]);
     }
 
     // 2. Inv Update 2: s[n] -= (delta * (d[n-1] + d[n]) + kRound) >> kShift
     for (size_t n = 0; n < n_even; ++n) {
-        const int32_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
-        const int32_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] -= (kDelta * (d0 + d1) + kRound) >> kShift;
+        const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
+        const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
+        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) - mul_shift(kDelta, d0 + d1));
     }
 
     // 3. Inv Predict 2: d[n] -= (gamma * (s[n] + s[n+1]) + kRound) >> kShift
     for (size_t n = 0; n < n_odd; ++n) {
-        const int32_t s0 = scratch_s[n];
-        const int32_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
-        scratch_d[n] -= (kGamma * (s0 + s1) + kRound) >> kShift;
+        const int64_t s0 = scratch_s[n];
+        const int64_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
+        scratch_d[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_d[n]) - mul_shift(kGamma, s0 + s1));
     }
 
     // 4. Inv Update 1: s[n] -= (beta * (d[n-1] + d[n]) + kRound) >> kShift
     for (size_t n = 0; n < n_even; ++n) {
-        const int32_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
-        const int32_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] -= (kBeta * (d0 + d1) + kRound) >> kShift;
+        const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
+        const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
+        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) - mul_shift(kBeta, d0 + d1));
     }
 
     // 5. Inv Predict 1: d[n] -= (alpha * (s[n] + s[n+1]) + kRound) >> kShift
     for (size_t n = 0; n < n_odd; ++n) {
-        const int32_t s0 = scratch_s[n];
-        const int32_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
-        scratch_d[n] -= (kAlpha * (s0 + s1) + kRound) >> kShift;
+        const int64_t s0 = scratch_s[n];
+        const int64_t s1 = (n + 1 < n_even) ? scratch_s[n + 1] : scratch_s[n];
+        scratch_d[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_d[n]) - mul_shift(kAlpha, s0 + s1));
     }
 
     // Recombine into original line
