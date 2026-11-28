@@ -1,4 +1,47 @@
-# Native C++ core
+# Native C++ cores (Oxadel & WIMF)
+
+This repository provides two standalone C++17 native libraries with C ABIs and no Python runtime dependencies:
+
+1. **Oxadel (`OXADEL::oxadel`, `include/oxadel.h`)** — zero external dependencies (no Zstandard required), 5-level CDF 9/7 & 5/3 wavelets, 20-context rANS, Palette/Predictive/Raw hybrid quadtree tiles, EPF loop filter, Anti-Rot Reed-Solomon parity, AArch64 NEON kernels, and runtime-dispatched ARMv8/SSE4.2 CRC-32C. See [oxadel-format.md](oxadel-format.md) for the full technical architecture.
+2. **WIMF (`WIMF::wimf`, `src/wimf_c.h`)** — legacy/upstream WIM2/WIM3 core backed by vendored Zstandard 1.5.7.
+
+## Oxadel C ABI (`OXADEL::oxadel`)
+
+`include/oxadel.h` exposes a memory-only C ABI using fixed-width integers, explicit `struct_size` validation, and structured `oxadel_status` return values. No C++ exception escapes across the ABI boundary (worker-thread exceptions are marshaled via `std::exception_ptr`).
+
+```c
+#include "oxadel.h"
+
+oxadel_encode_options opt;
+oxadel_encode_options_init(&opt);
+opt.quality = 80;
+opt.threads = 0; /* auto */
+
+uint8_t* out_data = NULL;
+size_t out_size = 0;
+oxadel_status st = oxadel_encode(&view, &opt, &out_data, &out_size);
+if (st.code == OXADEL_STATUS_OK) {
+    /* consume out_data[0..out_size) */
+    oxadel_free_buffer(out_data);
+}
+```
+
+CMake installs both `OXADEL::oxadel` and `WIMF::wimf` under `find_package(WIMF CONFIG REQUIRED)`:
+
+```bash
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Oxadel ARM64 & determinism notes:
+- On AArch64 (`__aarch64__` / `_M_ARM64`), NEON kernels are enabled automatically for color conversion, CDF 9/7 lifting, RGB EPF, and Anti-Rot `GF(2^8)`.
+- `src/oxadel_crc.cpp` compiles with `-march=armv8-a+crc` on Linux AArch64 and selects hardware CRC-32C at runtime (`getauxval(AT_HWCAP)` on Linux, `IsProcessorFeaturePresent` on Windows ARM64, always-on on Apple Silicon; SSE4.2 CPUID on x86-64).
+- `src/oxadel_wavelet.cpp` is compiled with `-ffp-contract=off` when supported to prevent FMA divergence between x86-64 and ARM64.
+
+---
+
+## WIMF Native Core (`src/v2_core.hpp`)
 
 The code in `src/v2_core.hpp` and `src/v2_core.cpp` is a standalone C++17 library. It does not include Python, NumPy, Pillow, or pybind11. `src/v2_bindings.cpp` is the separate Python adapter.
 

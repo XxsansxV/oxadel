@@ -1,4 +1,4 @@
-# WIMF - Worst IMage Format
+# Oxadel (fork of WIMF — Worst IMage Format)
 
 [![PyPI](https://img.shields.io/pypi/v/wimf.svg)](https://pypi.org/project/wimf/)
 [![Python](https://img.shields.io/pypi/pyversions/wimf.svg)](https://pypi.org/project/wimf/)
@@ -13,9 +13,77 @@
   </picture>
 </p>
 
-WIMF is an experimental, versioned image codec with a Python frontend and a portable C++17 backend. New still images use the WIM2 hybrid container: every 128×128 tile independently chooses Raw, Predictive, Palette, or CDF Wavelet coding and records its mode, entropy backend, bounds, size, offset, and checksum.
+**Oxadel** (`.oxd` / `.oxadel`, magic `OXAD`) is a zero-dependency C++17 / C ABI hybrid image codec forked from [WIMF (`WorstImageFormat`)](https://github.com/0kogg/WorstImageFormat). It is engineered to beat JPEG decisively in file size and picture quality and compete with JPEG XL, while keeping legacy WIMF v1/v2/v3 tooling intact in the same repository.
 
-## Highlights
+## Oxadel Highlights
+
+- **Adaptive hybrid quadtree tiling:** Every leaf chooses Wavelet, Palette (`K ∈ {32, 64, 128, 256}`), Predictive range coding, or Raw via single-pass Parseval RDO.
+- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), continuous CSF quantization, zero-bit causal L1 visual masking, and wavelet-domain Chroma-from-Luma (CfL).
+- **20-context rANS entropy engine:** Hybrid-uint magnitude coding (exact up to `|v| = 540,672`), Paeth `LL` DPCM, 4×4 block-significance skipping, compact varint shared codebooks, and precompiled division-free encode/decode tables.
+- **Edge-Preserving Loop Filter (EPF) & seam deblocking:** Leaf-scoped bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with a division-free 28-bit reciprocal table.
+- **Self-healing Anti-Rot:** Optional `GF(2^8)` Reed-Solomon parity capable of repairing up to 2 corrupted tiles per stripe, backed by Castagnoli CRC-32C checksums.
+- **Portable SIMD & ARM64 support:** Explicit AArch64 NEON kernels (color conversion, CDF 9/7 lifting, EPF, Anti-Rot `GF(2^8)`), runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
+- **Hardened C ABI:** Zero external dependencies (`OXADEL::oxadel` / `include/oxadel.h`), strict bounds/overflow checks, thread-safe exception containment, and 5,000-case mutation fuzz coverage under ASan/UBSan.
+
+See the full technical specification in [docs/oxadel-format.md](docs/oxadel-format.md).
+
+## Oxadel Benchmarks (VCEG-M33 BD-Rate)
+
+Measured with `python3 scripts/bench_bd_rate.py ... --threads 1` against `libjpeg-turbo` (`optimize=True`, 4:2:0) and `cjxl -e 7`. Negative BD-Rate and positive BD-PSNR mean Oxadel wins.
+
+| Image | vs JPEG 4:2:0 (PSNR) | vs JPEG 4:2:0 (SSIM) | vs JPEG BD-PSNR | vs JXL `-e 7` (PSNR) | vs JXL `-e 7` (SSIM) |
+|---|---:|---:|---:|---:|---:|
+| `kodim01.png` (768×512) | **-24.9%** | **-18.4%** | **+2.4 dB** | +3.2% | +8.0% |
+| `kodim03.png` (768×512) | **-38.2%** | **-19.2%** | **+2.5 dB** | **-24.9%** | +8.1% |
+| `kodim05.png` (768×512) | **-28.1%** | **-16.7%** | **+2.7 dB** | **-7.3%** | +7.9% |
+| `kodim23.png` (768×512) | **-42.1%** | **-22.7%** | **+2.1 dB** | **-24.5%** | +5.9% |
+| `test_synthetic_ui.png` (960×640) | **-65.4%** | **-61.1%** | n/a | **-45.4%** | **-39.1%** |
+
+**Throughput (`kodim01.png`, 768×512, Q75, 134.1 KB, x86-64):**
+- **1 thread:** encode ~18.9 ms, decode ~13.3 ms (Q50 with EPF: ~17.8 ms).
+- **4 threads:** encode ~11.6 ms, decode ~7.7 ms.
+
+> Oxadel beats `libjpeg-turbo` decisively on both PSNR and SSIM, and beats `cjxl -e 7` on RGB PSNR on 3 of 4 Kodak photos and on synthetic UI. On Kodak photos, JPEG XL retains a ~6–8% perceptual SSIM edge (from its XYB colorspace and variable-size VarDCT transforms), which is the primary focus of the next milestone.
+
+## Oxadel Quick Start
+
+Build the native `liboxadel` shared library and run the C++ & Python test suites:
+
+```bash
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+pytest tests/oxadel/test_oxadel.py tests/oxadel/test_monotonicity.py -v
+```
+
+Use Oxadel from Python (`oxadel/api.py` automatically discovers `build/liboxadel.so`, `cmake-build/`, `/opt/homebrew/lib`, or `OXADEL_LIB_PATH`):
+
+```python
+from PIL import Image
+import oxadel
+
+img = Image.open("tests/data/kodim01.png")
+data = oxadel.encode(img, quality=75, threads=4)       # or lossless=True, anti_rot=True, target_bytes=...
+decoded = oxadel.decode(data, threads=4)
+decoded.pil.save("decoded.png")
+print(oxadel.inspect(data))
+```
+
+Or via the CLI:
+
+```bash
+oxadel encode photo.png photo.oxd --quality 80
+oxadel decode photo.oxd restored.png
+oxadel inspect photo.oxd
+```
+
+---
+
+## WIMF (Upstream Legacy & Compatibility Core)
+
+This repository also retains the original WIMF Python frontend and portable C++17 WIM2/WIM3 backend. Every 128×128 WIM2 tile independently chooses Raw, Predictive, Palette, or CDF Wavelet coding and records its mode, entropy backend, bounds, size, offset, and checksum.
+
+### WIMF Highlights
 
 - Per-tile hybrid selection with `Fast`, `Balanced`, and `Extreme` search presets.
 - Exact lossless coding and quality-controlled CDF 9/7 lossy wavelets.
@@ -28,13 +96,7 @@ WIMF is an experimental, versioned image codec with a Python frontend and a port
 - Indexed WIM2 chrono states with random state decoding.
 - Portable C++17 kernels with NEON and AVX2 SIMD acceleration and a Python reference fallback.
 
-## Known limitations
-
-Compression ratios are actively improving. WIMF 2.2 introduced content-adaptive wavelet quantization, improved Zstandard compression levels, and quadratic rate-distortion scoring. The encoder now produces significantly smaller output for most workloads, but further tuning is expected in future releases without breaking decode compatibility.
-
-Benchmarks and comparative metrics against PNG, WebP, AVIF, JPEG, and JPEG XL will be published separately once the codec reaches a stable performance baseline.
-
-## Installation
+### Installation
 
 Install the published package with Python 3.10 or newer:
 
@@ -42,17 +104,17 @@ Install the published package with Python 3.10 or newer:
 python -m pip install wimf
 ```
 
-Precompiled wheels are published for Linux x86-64, Windows x86-64, macOS Intel, and macOS Apple Silicon across CPython 3.10–3.14. A matching wheel does not require a local compiler.
+CI and release workflows target Linux x86-64, Linux ARM64 (`manylinux_2_28_aarch64`), Windows x86-64, macOS Intel, and macOS Apple Silicon across CPython 3.10–3.14.
 
-For development:
+For local development (including Oxadel):
 
 ```bash
-git clone https://github.com/benchware/WorstImageFormat.git
-cd WorstImageFormat
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
 python -m pip install -e .
 ```
 
-Source installations require a C++17 compiler and pybind11; the Python fallback remains usable when the native extension is unavailable.
+Source installations require a C++17 compiler and pybind11 for WIMF extensions, and CMake for `liboxadel`.
 
 ## Choose a configuration
 
@@ -236,18 +298,17 @@ The visual report separately exercises synthetic mixed content, a credited natur
 | Animation creation | Legacy-only | AWIF encode/decode with preserved timing |
 | Wavelet watermark creation | Planned | v1 only |
 
-See the [WIM2 format overview](docs/wim2-format.md), [legacy migration guide](docs/legacy-migration.md), [native embedding guide](docs/native-core.md), [desktop/application integrations](docs/integrations.md), [adoption roadmap](docs/roadmap.md), and [release checklist](docs/release-checklist.md).
+See the [Oxadel format & architecture guide](docs/oxadel-format.md), [WIM2 format overview](docs/wim2-format.md), [legacy migration guide](docs/legacy-migration.md), [native embedding guide](docs/native-core.md), [desktop/application integrations](docs/integrations.md), [adoption roadmap](docs/roadmap.md), and [release checklist](docs/release-checklist.md).
 
 ## Verification and roadmap
 
-CI separates Python quality, cross-platform API/feature tests, legacy decode compatibility, standalone C++, sanitizers, packaging, visual evidence, and non-blocking performance measurements. Python-versus-C++ benchmarks cover current WIM2 still images on Windows, Linux, and macOS. The active roadmap is:
+CI separates Python quality, cross-platform API/feature tests (Linux x86-64, Linux ARM64, Windows, macOS Apple Silicon), legacy decode compatibility, standalone C++ (including Oxadel CTest targets), ASan/UBSan sanitizers (x86-64 & ARM64 with 5,000-case Oxadel parser fuzzing), packaging, visual evidence, and non-blocking performance measurements. Active next priorities:
 
-- Measure AVX2 and NEON SIMD acceleration across reference hardware (CRC-32 and predictive filter paths are implemented; wavelet lifting is scalar). Run `tools/wimf_simd_bench.cpp` locally or read CI job summaries - see `docs/simd-benchmarks.md`.
-- Verify Linux ARM64 and Windows ARM64 wheels on dedicated native runners.
-- Validate the memory-only synchronous core with Emscripten on the future web branch without changing the WIM2 bitstream.
-- Publish signed standalone C/C++ development archives for the versioned ABI and conformance pack.
-- Build on the Pillow plugin and native PGM/PPM bridge with ImageMagick, FFmpeg, and desktop thumbnailer integrations.
-- Preserve legacy animation and watermark decoding without reviving their deprecated authoring paths.
+- Close the remaining ~6–8% perceptual SSIM gap vs JPEG XL via RDOQ soft-thresholding and an XYB/opponent perceptual color space.
+- Implement `use_roi` and progressive `target_layer` decode in the Oxadel C ABI (`include/oxadel.h`) and extend lossy wavelets to 10/12/16-bit HDR.
+- Bundle `liboxadel` directly into Python wheels (including `manylinux_2_28_aarch64`) and add a standalone dependency-free `oxadel` native CLI.
+- Add runtime-dispatched x86-64 AVX2 kernels mirroring Oxadel's AArch64 NEON kernels and parallelize EPF across tiles.
+- Preserve legacy WIMF v1/v2/v3 decoding and conformance suites alongside Oxadel.
 
 Target performance is at least 10 MP/s Balanced encoding and 50 MP/s decoding on reference hardware; benchmark results are hardware-dependent and are not claimed until measured.
 

@@ -1,4 +1,35 @@
-# WIMF roadmap
+# Oxadel & WIMF Roadmap
+
+## Oxadel Milestones
+
+### Point 1 — Stabilize & Wire Up (Completed)
+- [x] Wire `OXADEL::oxadel`, CTest (`oxadel_abi_matrix`, `oxadel_palette`, `oxadel_fuzz_parser`), `pyproject.toml`, and GitHub/GitLab CI.
+- [x] Fix OOB reads, 64-bit offset overflows, thread-safe exception propagation, codebook/palette/Anti-Rot bounds checks, and `ctypes` buffer safety.
+- [x] Add 5,000-case parser mutation fuzzing under ASan/UBSan (`-Wall -Wextra -Werror`).
+- [x] Add fair VCEG-M33 BD-Rate benchmark harness (`scripts/bench_bd_rate.py`) vs `libjpeg-turbo` and `cjxl -e 7`.
+
+### Point 2 — Beat JPEG Decisively on Photos (Completed)
+- [x] 5-level IEEE-754 `float` CDF 9/7 lifting, continuous CSF quantization, unbiased LL + `0.625*step` detail dead-zone, and wavelet-domain CfL.
+- [x] 20-context 25-symbol hybrid-uint rANS (zero clamping up to `|v| = 540,672`), Paeth `LL` DPCM, 4×4 significance skipping, varint shared codebooks.
+- [x] Single-pass Parseval RGB-equivalent SSE + amortized codebook RDO, `K=32` palette candidate, and exact integer 9-3-3-1 chroma upsampling.
+- [x] Verified **-25% to -65% PSNR BD-Rate** (+2.1 to +2.7 dB) vs `libjpeg-turbo` 4:2:0 across Kodak photos and synthetic UI.
+
+### Point 3 — Compete with JPEG XL & ARM64 Acceleration (Completed)
+- [x] Zero-bit causal L1 psychovisual visual masking (`Q < 88`) and leaf-scoped division-free Edge-Preserving Loop Filter (EPF, `Q < 78`, wavelet tiles only).
+- [x] Precompiled division-free 44-bit reciprocal rANS encode tables and per-image 80 KB decode LUTs.
+- [x] 8-column SIMD-friendly vertical CDF 9/7 lifting, fused 1-pass `rgb_to_ycbcr420_f32`, and branchless paired `ycbcr420_to_rgb`.
+- [x] Explicit AArch64 NEON kernels (color conversion, CDF 9/7, EPF, Anti-Rot `GF(2^8)`), runtime-dispatched ARMv8/SSE4.2 hardware CRC-32C, `-ffp-contract=off` cross-arch float determinism, Apple Silicon `/opt/homebrew/lib` discovery, and Linux ARM64 (`ubuntu-24.04-arm` / `manylinux_2_28_aarch64`) CI & wheel targets.
+- [x] Perceptual SSIM BD-Rate tracking in `scripts/bench_bd_rate.py` (**-16.7% to -61.1% SSIM BD-Rate** vs JPEG; beats `cjxl -e 7` on RGB PSNR on 3/4 Kodak photos + UI, within `+5.9%..+8.1%` SSIM BD-Rate on Kodak photos).
+
+### Point 4 — Next Priorities (Open)
+- [ ] **Close perceptual SSIM/Butteraugli gap vs JPEG XL:** RDOQ soft-thresholding, XYB/opponent perceptual colorspace, L2 visual masking, and SSIMULACRA2/Butteraugli tracking.
+- [ ] **Finish C ABI features:** implement `use_roi` tile-selective decode, progressive `target_layer` preview decode, and 10/12/16-bit HDR lossy wavelets.
+- [ ] **Packaging & CLI:** bundle `liboxadel` inside Python wheels (`scikit-build-core` or `setup.py`), add a standalone zero-dependency native C CLI, and lock down cross-arch golden `.oxd` conformance vectors.
+- [ ] **x86-64 AVX2 parity & parallel EPF:** mirror AArch64 NEON kernels with runtime-dispatched AVX2 and parallelize EPF across leaves.
+
+---
+
+# Legacy WIMF Roadmap
 
 WIM2 codec correctness and native CPU performance come first. The next major
 goal is adoption: making the decoder straightforward for other applications to

@@ -1,6 +1,28 @@
 # Changelog
 
-All notable WIMF changes are recorded here. The project follows semantic versioning for the Python package; container compatibility is documented separately.
+All notable Oxadel and WIMF changes are recorded here. The project follows semantic versioning for the Python package; container compatibility is documented separately.
+
+## Unreleased (Oxadel)
+
+### Stabilization, Security & Build Wiring
+- Wired `oxadel` (`OXADEL::oxadel`) into `CMakeLists.txt`, `cmake/WIMFConfig.cmake.in`, `pyproject.toml`, GitHub Actions, and GitLab CI alongside WIMF.
+- Hardened the Oxadel container parser, entropy decoder, palette decoder, Anti-Rot Reed-Solomon repair, and C ABI: fixed grayscale/GA quadtree OOB reads, tile-boundary deblocker OOB read, 64-bit container offset overflow checks, strict codebook/palette bounds validation, thread-safe `std::call_once` `GF(2^8)` initialization, and `std::exception_ptr` propagation across worker threads.
+- Added a 5,000-case raw + CRC-resigned mutation fuzz and regression suite (`tests/cpp/fuzz_oxadel_parser.cpp`), verified alongside the 274-case ABI matrix under ASan/UBSan (`-Wall -Wextra -Werror -fno-sanitize-recover=all`).
+- Fixed `oxadel/api.py` ctypes buffer handling (`c_void_p`) and added shared-library auto-discovery (`build/`, `cmake-build/`, `/opt/homebrew/lib`, `OXADEL_LIB_PATH`).
+- Added a fair VCEG-M33 PSNR + SSIM BD-Rate benchmark harness (`scripts/bench_bd_rate.py`) comparing Oxadel against `libjpeg-turbo` (`optimize=True`, 4:2:0 & 4:4:4) and `cjxl -e 7`.
+
+### Compression & Perceptual Quality (Beats JPEG; Competes with JPEG XL)
+- Replaced unshifted Q14 CDF 9/7 with 5-level IEEE-754 `float` CDF 9/7 lifting, continuous CSF quantization (`base_step >= 1.35` preserving lossy/lossless monotonicity), unbiased LL rounding + `0.625*step` detail dead-zone, and wavelet-domain Chroma-from-Luma (CfL).
+- Upgraded entropy coding to 20-context, 25-symbol hybrid-uint rANS (exact up to `|v| = 540,672`, zero clamping) with reversible Paeth `LL` DPCM, 4×4 block-significance skipping, orientation-aware parent/neighbor contexts, and compact varint shared codebooks.
+- Replaced 3× brute-force per-tile RDO with single-pass Parseval RGB-equivalent SSE + amortized codebook byte estimation; added `K=32` palette candidate and fast integer 9-3-3-1 triangle 4:2:0 chroma upsampling.
+- Added zero-bit causal L1 psychovisual visual masking driven by decoded L2 subband energy (`Q < 88`), precompiled division-free 44-bit reciprocal rANS encode tables + per-image decode LUTs, 8-column SIMD-friendly vertical lifting, and a leaf-scoped division-free Edge-Preserving Loop Filter (EPF, `Q < 78`, wavelet tiles only).
+- Measured BD-Rate vs `libjpeg-turbo` 4:2:0: **-24.9% to -42.1% PSNR / -16.7% to -22.7% SSIM** (+2.1 to +2.7 dB) on Kodak photos and **-65.4% PSNR / -61.1% SSIM** on `test_synthetic_ui.png`; beats `cjxl -e 7` on RGB PSNR on 3/4 Kodak photos and UI.
+
+### ARM64 / AArch64 Acceleration & Cross-Platform Support
+- Added runtime-dispatched hardware CRC-32C (`src/oxadel_crc.cpp`): ARMv8 `__crc32cd/w/h/b` (`getauxval(AT_HWCAP)` on Linux, `IsProcessorFeaturePresent` on Windows ARM64, always-on on Apple Silicon), x86-64 SSE4.2 `_mm_crc32_*`, and scalar fallback. Also added Windows ARM64 runtime probing to `src/v2_simd_crc.cpp`.
+- Added baseline AArch64 NEON kernels for Oxadel color conversion (`vld3q`/`vst3q`/`vld4q`/`vst4q`), CDF 9/7 lifting (`vld2q`/`vst2q` + `float32x4_t`), RGB EPF (`vld3`/`vst3`), and Anti-Rot `GF(2^8)` parity (`vqtbl1q_u8`).
+- Enforced `-ffp-contract=off` on `src/oxadel_wavelet.cpp` for cross-architecture x86-64 ↔ ARM64 float determinism.
+- Added `ubuntu-24.04-arm` to GitHub Actions CI (`test`, `native-core`, `native-sanitizers`) and `manylinux_2_28_aarch64` wheels to `python-publish.yml` / `pyproject.toml`.
 
 ## 3.0.0 - 2026-08-26
 
