@@ -81,6 +81,10 @@ def compute_y_ssim(a: np.ndarray, b: np.ndarray) -> float:
     return float(s.mean())
 
 
+def ssim_to_db(ssim: float) -> float:
+    return -10.0 * math.log10(max(1e-6, 1.0 - ssim))
+
+
 def bd_rate(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float], psnr_test: List[float]) -> Optional[float]:
     """Bjontegaard Delta Rate (%) of test relative to ref. Negative = test is smaller."""
     pairs_ref = sorted(zip(psnr_ref, rate_ref))
@@ -232,12 +236,12 @@ def main() -> int:
     jpg_qs = [40, 55, 70, 80, 88, 94]
     jxl_ds = [4.0, 3.0, 2.0, 1.5, 1.0, 0.5]
 
-    summary_rows: List[Tuple[str, Optional[float], Optional[float], Optional[float], Optional[float]]] = []
+    summary_rows: List[Tuple[str, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]] = []
 
-    print("=" * 94)
+    print("=" * 102)
     print(f"OXADEL FAIR BD-RATE BENCHMARK (threads={args.threads}; negative BD-Rate = Oxadel smaller)")
     print("Note: Oxadel & JPEG timings are in-process; JXL timings include cjxl/djxl CLI process overhead.")
-    print("=" * 94)
+    print("=" * 102)
 
     for path in image_paths:
         img = Image.open(path).convert("RGB")
@@ -251,29 +255,33 @@ def main() -> int:
                            [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
         bdp_j420 = bd_psnr([p["bpp"] for p in j420_pts], [p["psnr"] for p in j420_pts],
                            [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
+        bdr_ssim_j = bd_rate([p["bpp"] for p in j420_pts], [ssim_to_db(p["ssim"]) for p in j420_pts],
+                             [p["bpp"] for p in ox_pts], [ssim_to_db(p["ssim"]) for p in ox_pts])
         bdr_jxl = bd_rate([p["bpp"] for p in jxl_pts], [p["psnr"] for p in jxl_pts],
                           [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts]) if jxl_pts else None
+        bdr_ssim_x = bd_rate([p["bpp"] for p in jxl_pts], [ssim_to_db(p["ssim"]) for p in jxl_pts],
+                             [p["bpp"] for p in ox_pts], [ssim_to_db(p["ssim"]) for p in ox_pts]) if jxl_pts else None
         bdp_jxl = bd_psnr([p["bpp"] for p in jxl_pts], [p["psnr"] for p in jxl_pts],
                           [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts]) if jxl_pts else None
-        summary_rows.append((path.name, bdr_j420, bdp_j420, bdr_jxl, bdp_jxl))
+        summary_rows.append((path.name, bdr_j420, bdr_ssim_j, bdp_j420, bdr_jxl, bdr_ssim_x))
 
         print(f"\n--- {path.name} ({img.width}x{img.height}) ---")
         print(f"{'Codec':<16} | {'Param':<6} | {'KB':>7} | {'bpp':>5} | {'PSNR':>6} | {'Y-PSNR':>6} | {'SSIM':>6} | {'Enc ms':>7} | {'Dec ms':>7}")
-        print("-" * 94)
+        print("-" * 102)
         for label, pts in [("Oxadel", ox_pts), ("JPEG 4:2:0", j420_pts), ("JPEG 4:4:4", j444_pts)] + ([("JXL", jxl_pts)] if jxl_pts else []):
             for p in pts:
                 print(f"{label:<16} | {p['param']:<6} | {p['bytes']/1024:7.1f} | {p['bpp']:5.2f} | {p['psnr']:6.2f} | {p['y_psnr']:6.2f} | {p['ssim']:6.4f} | {p['enc_ms']:7.1f} | {p['dec_ms']:7.1f}")
-        print(f"  => Oxadel vs JPEG 4:2:0: BD-Rate {fmt_bd(bdr_j420, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}")
+        print(f"  => Oxadel vs JPEG 4:2:0: PSNR BD-Rate {fmt_bd(bdr_j420, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_j, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}")
         if has_jxl:
-            print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  BD-Rate {fmt_bd(bdr_jxl, '%')}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
+            print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
 
-    print("\n" + "=" * 94)
-    print("BD-RATE SUMMARY (RGB PSNR; negative BD-Rate / positive BD-PSNR = Oxadel wins)")
-    print(f"{'Image':<24} | {'vs JPEG 4:2:0 BD-Rate':>22} | {'vs JPEG BD-PSNR':>15} | {'vs JXL BD-Rate':>16}")
-    print("-" * 94)
-    for name, bdr_j, bdp_j, bdr_x, _ in summary_rows:
-        print(f"{name:<24} | {fmt_bd(bdr_j, '%'):>22} | {fmt_bd(bdp_j, ' dB'):>15} | {fmt_bd(bdr_x, '%'):>16}")
-    print("=" * 94)
+    print("\n" + "=" * 102)
+    print("BD-RATE SUMMARY (negative BD-Rate / positive BD-PSNR = Oxadel wins)")
+    print(f"{'Image':<22} | {'vs JPEG PSNR':>13} | {'vs JPEG SSIM':>13} | {'JPEG BD-PSNR':>12} | {'vs JXL PSNR':>12} | {'vs JXL SSIM':>12}")
+    print("-" * 102)
+    for name, bdr_j, bdrs_j, bdp_j, bdr_x, bdrs_x in summary_rows:
+        print(f"{name:<22} | {fmt_bd(bdr_j, '%'):>13} | {fmt_bd(bdrs_j, '%'):>13} | {fmt_bd(bdp_j, ' dB'):>12} | {fmt_bd(bdr_x, '%'):>12} | {fmt_bd(bdrs_x, '%'):>12}")
+    print("=" * 102)
     return 0
 
 

@@ -186,6 +186,131 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     for (size_t n = 0; n < n_odd; ++n)  line[2 * n + 1] = scratch_d[n];
 }
 
+// 8-column SIMD-friendly vertical CDF 9/7 lifting (contiguous 8-float inner loops -> auto-vectorizes to AVX2/NEON)
+void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
+                             float* scratch_s8, float* scratch_d8) {
+    if (cur_h <= 1) return;
+    const size_t n_even = (cur_h + 1) / 2;
+    const size_t n_odd  = cur_h / 2;
+
+    for (size_t n = 0; n < n_even; ++n) {
+        std::memcpy(scratch_s8 + n * 8, coefs + static_cast<size_t>(2 * n) * width + x0, 8 * sizeof(float));
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        std::memcpy(scratch_d8 + n * 8, coefs + static_cast<size_t>(2 * n + 1) * width + x0, 8 * sizeof(float));
+    }
+
+    auto pred_step = [&](float coeff) {
+        for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
+            float* d = scratch_d8 + n * 8;
+            const float* s0 = scratch_s8 + n * 8;
+            const float* s1 = scratch_s8 + (n + 1) * 8;
+            for (int k = 0; k < 8; ++k) d[k] += coeff * (s0[k] + s1[k]);
+        }
+        if (n_odd > 0 && n_odd == n_even) {
+            float* d = scratch_d8 + (n_odd - 1) * 8;
+            const float* s = scratch_s8 + (n_even - 1) * 8;
+            const float c2 = 2.0f * coeff;
+            for (int k = 0; k < 8; ++k) d[k] += c2 * s[k];
+        }
+    };
+
+    auto upd_step = [&](float coeff) {
+        if (n_odd == 0) return;
+        const float c2 = 2.0f * coeff;
+        for (int k = 0; k < 8; ++k) scratch_s8[k] += c2 * scratch_d8[k];
+        for (size_t n = 1; n < n_odd; ++n) {
+            float* s = scratch_s8 + n * 8;
+            const float* d0 = scratch_d8 + (n - 1) * 8;
+            const float* d1 = scratch_d8 + n * 8;
+            for (int k = 0; k < 8; ++k) s[k] += coeff * (d0[k] + d1[k]);
+        }
+        if (n_even > n_odd) {
+            float* s = scratch_s8 + (n_even - 1) * 8;
+            const float* d = scratch_d8 + (n_odd - 1) * 8;
+            for (int k = 0; k < 8; ++k) s[k] += c2 * d[k];
+        }
+    };
+
+    pred_step(kAlphaF);
+    upd_step(kBetaF);
+    pred_step(kGammaF);
+    upd_step(kDeltaF);
+
+    for (size_t n = 0; n < n_even; ++n) {
+        float* dst = coefs + static_cast<size_t>(n) * width + x0;
+        const float* s = scratch_s8 + n * 8;
+        for (int k = 0; k < 8; ++k) dst[k] = s[k] * kKF;
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        float* dst = coefs + static_cast<size_t>(n_even + n) * width + x0;
+        const float* d = scratch_d8 + n * 8;
+        for (int k = 0; k < 8; ++k) dst[k] = d[k] * kIKF;
+    }
+}
+
+void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
+                             float* scratch_s8, float* scratch_d8) {
+    if (cur_h <= 1) return;
+    const size_t n_even = (cur_h + 1) / 2;
+    const size_t n_odd  = cur_h / 2;
+
+    for (size_t n = 0; n < n_even; ++n) {
+        const float* src = coefs + static_cast<size_t>(n) * width + x0;
+        float* s = scratch_s8 + n * 8;
+        for (int k = 0; k < 8; ++k) s[k] = src[k] * kIKF;
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        const float* src = coefs + static_cast<size_t>(n_even + n) * width + x0;
+        float* d = scratch_d8 + n * 8;
+        for (int k = 0; k < 8; ++k) d[k] = src[k] * kKF;
+    }
+
+    auto inv_upd = [&](float coeff) {
+        if (n_odd == 0) return;
+        const float c2 = 2.0f * coeff;
+        for (int k = 0; k < 8; ++k) scratch_s8[k] -= c2 * scratch_d8[k];
+        for (size_t n = 1; n < n_odd; ++n) {
+            float* s = scratch_s8 + n * 8;
+            const float* d0 = scratch_d8 + (n - 1) * 8;
+            const float* d1 = scratch_d8 + n * 8;
+            for (int k = 0; k < 8; ++k) s[k] -= coeff * (d0[k] + d1[k]);
+        }
+        if (n_even > n_odd) {
+            float* s = scratch_s8 + (n_even - 1) * 8;
+            const float* d = scratch_d8 + (n_odd - 1) * 8;
+            for (int k = 0; k < 8; ++k) s[k] -= c2 * d[k];
+        }
+    };
+
+    auto inv_pred = [&](float coeff) {
+        for (size_t n = 0; n + 1 < n_even && n < n_odd; ++n) {
+            float* d = scratch_d8 + n * 8;
+            const float* s0 = scratch_s8 + n * 8;
+            const float* s1 = scratch_s8 + (n + 1) * 8;
+            for (int k = 0; k < 8; ++k) d[k] -= coeff * (s0[k] + s1[k]);
+        }
+        if (n_odd > 0 && n_odd == n_even) {
+            float* d = scratch_d8 + (n_odd - 1) * 8;
+            const float* s = scratch_s8 + (n_even - 1) * 8;
+            const float c2 = 2.0f * coeff;
+            for (int k = 0; k < 8; ++k) d[k] -= c2 * s[k];
+        }
+    };
+
+    inv_upd(kDeltaF);
+    inv_pred(kGammaF);
+    inv_upd(kBetaF);
+    inv_pred(kAlphaF);
+
+    for (size_t n = 0; n < n_even; ++n) {
+        std::memcpy(coefs + static_cast<size_t>(2 * n) * width + x0, scratch_s8 + n * 8, 8 * sizeof(float));
+    }
+    for (size_t n = 0; n < n_odd; ++n) {
+        std::memcpy(coefs + static_cast<size_t>(2 * n + 1) * width + x0, scratch_d8 + n * 8, 8 * sizeof(float));
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -200,8 +325,8 @@ std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t h
 
     const size_t max_dim = std::max(width, height);
     float stack_line[1024];
-    float stack_s[512];
-    float stack_d[512];
+    float stack_s[512 * 8];
+    float stack_d[512 * 8];
     std::vector<float> heap_line, heap_s, heap_d;
 
     float* scratch_line = stack_line;
@@ -209,8 +334,8 @@ std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t h
     float* scratch_d = stack_d;
     if (max_dim > 1024) {
         heap_line.resize(max_dim);
-        heap_s.resize((max_dim + 1) / 2);
-        heap_d.resize((max_dim + 1) / 2);
+        heap_s.resize(((max_dim + 1) / 2) * 8);
+        heap_d.resize(((max_dim + 1) / 2) * 8);
         scratch_line = heap_line.data();
         scratch_s = heap_s.data();
         scratch_d = heap_d.data();
@@ -230,7 +355,11 @@ std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t h
         }
 
         if (cur_h > 1) {
-            for (uint32_t x = 0; x < cur_w; ++x) {
+            uint32_t x = 0;
+            for (; x + 8 <= cur_w; x += 8) {
+                lift97_forward_8col_f32(coefs.data(), width, cur_h, x, scratch_s, scratch_d);
+            }
+            for (; x < cur_w; ++x) {
                 for (uint32_t y = 0; y < cur_h; ++y) {
                     scratch_line[y] = coefs[static_cast<size_t>(y) * width + x];
                 }
@@ -259,8 +388,8 @@ void inverse_2d_f32(const float* coefficients, uint32_t width, uint32_t height,
 
     const size_t max_dim = std::max(width, height);
     float stack_line[1024];
-    float stack_s[512];
-    float stack_d[512];
+    float stack_s[512 * 8];
+    float stack_d[512 * 8];
     std::vector<float> heap_line, heap_s, heap_d;
 
     float* scratch_line = stack_line;
@@ -268,8 +397,8 @@ void inverse_2d_f32(const float* coefficients, uint32_t width, uint32_t height,
     float* scratch_d = stack_d;
     if (max_dim > 1024) {
         heap_line.resize(max_dim);
-        heap_s.resize((max_dim + 1) / 2);
-        heap_d.resize((max_dim + 1) / 2);
+        heap_s.resize(((max_dim + 1) / 2) * 8);
+        heap_d.resize(((max_dim + 1) / 2) * 8);
         scratch_line = heap_line.data();
         scratch_s = heap_s.data();
         scratch_d = heap_d.data();
@@ -299,7 +428,11 @@ void inverse_2d_f32(const float* coefficients, uint32_t width, uint32_t height,
         if (cur_w <= 1 && cur_h <= 1) continue;
 
         if (cur_h > 1) {
-            for (uint32_t x = 0; x < cur_w; ++x) {
+            uint32_t x = 0;
+            for (; x + 8 <= cur_w; x += 8) {
+                lift97_inverse_8col_f32(output, width, cur_h, x, scratch_s, scratch_d);
+            }
+            for (; x < cur_w; ++x) {
                 for (uint32_t y = 0; y < cur_h; ++y) {
                     scratch_line[y] = output[static_cast<size_t>(y) * width + x];
                 }
@@ -541,37 +674,152 @@ int32_t compute_step_size(const SubbandRect& b, uint8_t quality, bool is_chroma)
     return std::max(1, static_cast<int32_t>(std::lround(compute_step_size_f(b, quality, is_chroma, false))));
 }
 
+namespace {
+
+// Zero-bit causal visual masking multiplier for L1 luma detail subbands,
+// derived strictly from already-dequantized L2 parent subbands (identical on encode & decode).
+void build_l1_mask_map(const float* deq_coefs, const std::vector<SubbandRect>& bands,
+                       uint8_t quality, std::vector<float>& out_mask,
+                       uint32_t& out_mw, uint32_t& out_mh) {
+    out_mask.clear();
+    out_mw = 0;
+    out_mh = 0;
+    if (!deq_coefs || quality >= 88) return;
+
+    const SubbandRect* hl2 = nullptr;
+    const SubbandRect* lh2 = nullptr;
+    const SubbandRect* hh2 = nullptr;
+    for (const auto& b : bands) {
+        if (b.level == 2) {
+            if (b.orientation == 1) hl2 = &b;
+            else if (b.orientation == 2) lh2 = &b;
+            else if (b.orientation == 3) hh2 = &b;
+        }
+    }
+    if (!hl2 || !lh2 || !hh2 || hl2->w == 0 || hl2->h == 0) return;
+
+    const uint32_t mw = std::min({hl2->w, lh2->w, hh2->w});
+    const uint32_t mh = std::min({hl2->h, lh2->h, hh2->h});
+    if (mw == 0 || mh == 0) return;
+
+    const float strength = std::min(1.0f, (88.0f - static_cast<float>(quality)) / 42.0f);
+    out_mw = mw;
+    out_mh = mh;
+    out_mask.resize(static_cast<size_t>(mw) * mh);
+
+    for (uint32_t py = 0; py < mh; ++py) {
+        const float* r_hl = deq_coefs + static_cast<size_t>(hl2->y + py) * hl2->total_stride + hl2->x;
+        const float* r_lh = deq_coefs + static_cast<size_t>(lh2->y + py) * lh2->total_stride + lh2->x;
+        const float* r_hh = deq_coefs + static_cast<size_t>(hh2->y + py) * hh2->total_stride + hh2->x;
+        float* mrow = out_mask.data() + static_cast<size_t>(py) * mw;
+        for (uint32_t px = 0; px < mw; ++px) {
+            // Local mid-frequency texture energy (Weber-Fechner contrast masking):
+            // - Smooth regions (low E): slightly finer step (protects gradients/bokeh -> higher SSIM)
+            // - Heavy isotropic texture (high E): coarser step (masks high-freq noise -> saves bits)
+            const float e = std::fabs(r_hl[px]) + std::fabs(r_lh[px]) + std::fabs(r_hh[px]);
+            float mult = 1.0f;
+            if (e < 8.0f) {
+                const float smooth_t = (8.0f - e) * (1.0f / 8.0f);
+                mult = 1.0f - 0.12f * strength * smooth_t;
+            } else if (e > 28.0f) {
+                const float tex_t = std::min(1.0f, (e - 28.0f) * (1.0f / 70.0f));
+                mult = 1.0f + 0.30f * strength * tex_t;
+            }
+            mrow[px] = mult;
+        }
+    }
+}
+
+} // namespace
+
 double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
                              const std::vector<SubbandRect>& bands,
-                             uint8_t quality, bool is_chroma, bool is_subsampled) {
+                             uint8_t quality, bool is_chroma, bool is_subsampled,
+                             float* out_dequantized) {
     if (!coefficients || !out_quantized) return 0.0;
     double total_sse = 0.0;
 
+    // Need a local dequantized buffer if visual masking is active on L1 luma and caller didn't supply one
+    std::vector<float> local_deq;
+    float* deq_buf = out_dequantized;
+    const bool use_masking = (!is_chroma && quality < 88);
+    if (use_masking && !deq_buf && !bands.empty()) {
+        // Compute full buffer size from band layout
+        uint32_t max_w = 0, max_h = 0;
+        for (const auto& b : bands) {
+            max_w = std::max(max_w, b.x + b.w);
+            max_h = std::max(max_h, b.y + b.h);
+        }
+        local_deq.resize(static_cast<size_t>(max_w) * max_h, 0.0f);
+        deq_buf = local_deq.data();
+    }
+
+    std::vector<float> l1_mask;
+    uint32_t mask_w = 0, mask_h = 0;
+    bool mask_built = false;
+
     for (const auto& b : bands) {
         const float step = compute_step_size_f(b, quality, is_chroma, is_subsampled);
-        const float inv_step = 1.0f / step;
 
         if (b.orientation == 0) {
-            // Uniform scalar quantizer on LL (zero bias)
+            const float inv_step = 1.0f / step;
             for (uint32_t y = 0; y < b.h; ++y) {
                 const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
                 const float* src_row = coefficients + off;
                 int32_t* dst_row = out_quantized + off;
+                float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
                 for (uint32_t x = 0; x < b.w; ++x) {
                     const float v = src_row[x];
                     const int32_t q = static_cast<int32_t>(std::lround(v * inv_step));
                     dst_row[x] = q;
-                    const double err = static_cast<double>(v) - static_cast<double>(q) * step;
+                    const float recon = static_cast<float>(q) * step;
+                    if (deq_row) deq_row[x] = recon;
+                    const double err = static_cast<double>(v) - static_cast<double>(recon);
                     total_sse += err * err;
                 }
             }
-        } else {
-            // Dead-zone quantizer (T = 0.625 * step -> MMSE Laplacian centroid ~ q * step)
+        } else if (use_masking && b.level == 1) {
+            if (!mask_built) {
+                build_l1_mask_map(deq_buf, bands, quality, l1_mask, mask_w, mask_h);
+                mask_built = true;
+            }
+            if (!l1_mask.empty()) {
+                for (uint32_t y = 0; y < b.h; ++y) {
+                    const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                    const float* src_row = coefficients + off;
+                    int32_t* dst_row = out_quantized + off;
+                    float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
+                    const uint32_t py = std::min(y >> 1, mask_h - 1);
+                    const float* mrow = l1_mask.data() + static_cast<size_t>(py) * mask_w;
+                    for (uint32_t x = 0; x < b.w; ++x) {
+                        const uint32_t px = std::min(x >> 1, mask_w - 1);
+                        const float lstep = std::max(1.35f, step * mrow[px]);
+                        const float inv_lstep = 1.0f / lstep;
+                        const float dz = 0.625f * lstep;
+                        const float v = src_row[x];
+                        const float av = std::fabs(v);
+                        int32_t q = 0;
+                        if (av > dz) {
+                            const int32_t mag = static_cast<int32_t>((av - dz) * inv_lstep) + 1;
+                            q = (v < 0.0f) ? -mag : mag;
+                        }
+                        dst_row[x] = q;
+                        const float recon = static_cast<float>(q) * lstep;
+                        if (deq_row) deq_row[x] = recon;
+                        const double err = static_cast<double>(v) - static_cast<double>(recon);
+                        total_sse += err * err;
+                    }
+                }
+                continue;
+            }
+            // Fallthrough if no L2 parent exists (tiny tile)
+            const float inv_step = 1.0f / step;
             const float dz = 0.625f * step;
             for (uint32_t y = 0; y < b.h; ++y) {
                 const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
                 const float* src_row = coefficients + off;
                 int32_t* dst_row = out_quantized + off;
+                float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
                 for (uint32_t x = 0; x < b.w; ++x) {
                     const float v = src_row[x];
                     const float av = std::fabs(v);
@@ -581,8 +829,32 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
                         q = (v < 0.0f) ? -mag : mag;
                     }
                     dst_row[x] = q;
-                    const double recon = static_cast<double>(q) * step;
-                    const double err = static_cast<double>(v) - recon;
+                    const float recon = static_cast<float>(q) * step;
+                    if (deq_row) deq_row[x] = recon;
+                    const double err = static_cast<double>(v) - static_cast<double>(recon);
+                    total_sse += err * err;
+                }
+            }
+        } else {
+            const float inv_step = 1.0f / step;
+            const float dz = 0.625f * step;
+            for (uint32_t y = 0; y < b.h; ++y) {
+                const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                const float* src_row = coefficients + off;
+                int32_t* dst_row = out_quantized + off;
+                float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
+                for (uint32_t x = 0; x < b.w; ++x) {
+                    const float v = src_row[x];
+                    const float av = std::fabs(v);
+                    int32_t q = 0;
+                    if (av > dz) {
+                        const int32_t mag = static_cast<int32_t>((av - dz) * inv_step) + 1;
+                        q = (v < 0.0f) ? -mag : mag;
+                    }
+                    dst_row[x] = q;
+                    const float recon = static_cast<float>(q) * step;
+                    if (deq_row) deq_row[x] = recon;
+                    const double err = static_cast<double>(v) - static_cast<double>(recon);
                     total_sse += err * err;
                 }
             }
@@ -597,8 +869,34 @@ void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,
                              uint8_t quality, bool is_chroma, bool is_subsampled) {
     if (!quantized || !out_coefficients) return;
 
+    const bool use_masking = (!is_chroma && quality < 88);
+    std::vector<float> l1_mask;
+    uint32_t mask_w = 0, mask_h = 0;
+    bool mask_built = false;
+
     for (const auto& b : bands) {
         const float step = compute_step_size_f(b, quality, is_chroma, is_subsampled);
+        if (use_masking && b.level == 1) {
+            if (!mask_built) {
+                build_l1_mask_map(out_coefficients, bands, quality, l1_mask, mask_w, mask_h);
+                mask_built = true;
+            }
+            if (!l1_mask.empty()) {
+                for (uint32_t y = 0; y < b.h; ++y) {
+                    const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                    const int32_t* src_row = quantized + off;
+                    float* dst_row = out_coefficients + off;
+                    const uint32_t py = std::min(y >> 1, mask_h - 1);
+                    const float* mrow = l1_mask.data() + static_cast<size_t>(py) * mask_w;
+                    for (uint32_t x = 0; x < b.w; ++x) {
+                        const uint32_t px = std::min(x >> 1, mask_w - 1);
+                        const float lstep = std::max(1.35f, step * mrow[px]);
+                        dst_row[x] = static_cast<float>(src_row[x]) * lstep;
+                    }
+                }
+                continue;
+            }
+        }
         for (uint32_t y = 0; y < b.h; ++y) {
             const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
             const int32_t* src_row = quantized + off;

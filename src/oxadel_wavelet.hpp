@@ -48,10 +48,13 @@ std::vector<SubbandRect> compute_subband_layout(uint32_t width, uint32_t height,
 float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma, bool is_subsampled = false);
 int32_t compute_step_size(const SubbandRect& b, uint8_t quality, bool is_chroma);
 
-// 5. Float -> Quantized Int32 (returns Parseval coefficient-domain SSE)
+// 5. Float -> Quantized Int32 (returns Parseval coefficient-domain SSE;
+//    if out_dequantized != nullptr, writes bit-exact dequantized floats in the same pass
+//    and applies zero-bit causal psychovisual visual masking on L1 luma detail bands).
 double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
                              const std::vector<SubbandRect>& bands,
-                             uint8_t quality, bool is_chroma, bool is_subsampled = false);
+                             uint8_t quality, bool is_chroma, bool is_subsampled = false,
+                             float* out_dequantized = nullptr);
 
 // 6. Quantized Int32 -> Dequantized Float (MMSE Reconstruction)
 void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,

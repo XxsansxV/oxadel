@@ -306,6 +306,12 @@ void tokenize_channel_subbands(const int32_t* coefs,
                                std::vector<Token>& out_tokens,
                                uint32_t counts[kNumContexts][kAlphabetSize],
                                uint64_t& out_extra_bits) {
+    size_t est_px = 0;
+    for (const auto& b : bands) est_px += static_cast<size_t>(b.w) * b.h;
+    if (out_tokens.capacity() < out_tokens.size() + est_px / 2 + 64) {
+        out_tokens.reserve(out_tokens.size() + est_px / 2 + 64);
+    }
+
     auto emit = [&](const Token& t) {
         out_tokens.push_back(t);
         counts[t.context][t.symbol]++;
@@ -448,29 +454,73 @@ std::vector<uint8_t> build_shared_codebook(const uint32_t counts[kNumContexts][k
     return cb;
 }
 
+bool compile_encoded_codebook(const uint8_t* data, size_t size, EncodedCodebook& out) {
+    if (!data || size == 0) return false;
+    RansSymbol symbols[kNumContexts][kAlphabetSize];
+    bool ctx_valid[kNumContexts] = {false};
+    const uint8_t* p = data;
+    const uint8_t* end = data + size;
+    if (!deserialize_tables(p, end, symbols, nullptr, ctx_valid)) return false;
+
+    std::memset(&out, 0, sizeof(out));
+    for (int c = 0; c < kNumContexts; ++c) {
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            const uint16_t f = symbols[c][s].freq;
+            out.start[c][s] = symbols[c][s].start;
+            out.freq[c][s] = f;
+            out.rcp[c][s] = (f > 0) ? (((1ULL << 44) + f - 1ULL) / f) : 0ULL;
+        }
+    }
+    return true;
+}
+
+bool compile_decoded_codebook(const uint8_t* data, size_t size, DecodedCodebook& out) {
+    if (!data || size == 0) return false;
+    RansSymbol symbols[kNumContexts][kAlphabetSize];
+    const uint8_t* p = data;
+    const uint8_t* end = data + size;
+    if (!deserialize_tables(p, end, symbols, out.lut, out.ctx_valid)) return false;
+
+    for (int c = 0; c < kNumContexts; ++c) {
+        for (int s = 0; s < kAlphabetSize; ++s) {
+            out.start[c][s] = symbols[c][s].start;
+            out.freq[c][s] = symbols[c][s].freq;
+        }
+    }
+    return true;
+}
+
 std::vector<uint8_t> encode_tokens(
     const std::vector<Token>& all_tokens,
     const uint32_t local_counts[kNumContexts][kAlphabetSize],
     uint8_t num_channels,
-    const std::vector<uint8_t>* shared_codebook) {
+    const std::vector<uint8_t>* shared_codebook,
+    const EncodedCodebook* precompiled) {
 
-    RansSymbol symbols[kNumContexts][kAlphabetSize];
-    bool ctx_valid[kNumContexts] = {false};
+    EncodedCodebook local_ec{};
+    const EncodedCodebook* ec = precompiled;
     std::vector<uint8_t> local_cb;
-    const bool use_shared = (shared_codebook != nullptr && !shared_codebook->empty());
+    const bool use_shared = (precompiled != nullptr) || (shared_codebook != nullptr && !shared_codebook->empty());
 
-    if (use_shared) {
-        const uint8_t* p = shared_codebook->data();
-        const uint8_t* end = p + shared_codebook->size();
-        if (!deserialize_tables(p, end, symbols, nullptr, ctx_valid)) {
-            throw std::runtime_error("invalid shared codebook passed to encode_tokens");
+    if (!ec) {
+        if (use_shared) {
+            if (!compile_encoded_codebook(shared_codebook->data(), shared_codebook->size(), local_ec)) {
+                throw std::runtime_error("invalid shared codebook passed to encode_tokens");
+            }
+        } else {
+            RansSymbol symbols[kNumContexts][kAlphabetSize];
+            for (int c = 0; c < kNumContexts; ++c) {
+                normalize_frequencies(local_counts[c], kAlphabetSize, symbols[c]);
+                for (int s = 0; s < kAlphabetSize; ++s) {
+                    const uint16_t f = symbols[c][s].freq;
+                    local_ec.start[c][s] = symbols[c][s].start;
+                    local_ec.freq[c][s] = f;
+                    local_ec.rcp[c][s] = (f > 0) ? (((1ULL << 44) + f - 1ULL) / f) : 0ULL;
+                }
+            }
+            serialize_tables(symbols, local_cb);
         }
-    } else {
-        for (int c = 0; c < kNumContexts; ++c) {
-            normalize_frequencies(local_counts[c], kAlphabetSize, symbols[c]);
-            ctx_valid[c] = true;
-        }
-        serialize_tables(symbols, local_cb);
+        ec = &local_ec;
     }
 
     // 1. Pack Extra Bits (64-bit bit buffer safely handles up to 20 bits per token)
@@ -493,7 +543,7 @@ std::vector<uint8_t> encode_tokens(
         extra_bytes.push_back(static_cast<uint8_t>(bit_buf & 0xFFu));
     }
 
-    // 2. rANS Encode Symbols Backwards
+    // 2. Division-Free Reciprocal rANS Encode Backwards
     std::vector<uint8_t> rans_raw(all_tokens.size() * 2 + 1024);
     uint8_t* pptr = rans_raw.data() + rans_raw.size();
     uint32_t r = RANS_BYTE_L;
@@ -503,8 +553,9 @@ std::vector<uint8_t> encode_tokens(
         if (tok.context >= kNumContexts || tok.symbol >= kAlphabetSize) {
             throw std::runtime_error("token out of range");
         }
-        const uint32_t start = symbols[tok.context][tok.symbol].start;
-        const uint32_t freq = symbols[tok.context][tok.symbol].freq;
+        const uint32_t start = ec->start[tok.context][tok.symbol];
+        const uint32_t freq  = ec->freq[tok.context][tok.symbol];
+        const uint64_t rcp   = ec->rcp[tok.context][tok.symbol];
         if (freq == 0) {
             throw std::runtime_error("rANS symbol missing from codebook");
         }
@@ -518,7 +569,9 @@ std::vector<uint8_t> encode_tokens(
                 r >>= 8;
             }
         }
-        r = ((r / freq) << SCALE_BITS) + (r % freq) + start;
+        const uint32_t q = static_cast<uint32_t>((static_cast<uint64_t>(r) * rcp) >> 44);
+        const uint32_t rem = r - q * freq;
+        r = (q << SCALE_BITS) + rem + start;
     }
 
     *--pptr = static_cast<uint8_t>(r & 0xFFu);
@@ -528,9 +581,7 @@ std::vector<uint8_t> encode_tokens(
 
     const size_t rans_size = static_cast<size_t>((rans_raw.data() + rans_raw.size()) - pptr);
 
-    // 3. Serialize Compact Tile Payload:
-    //    [num_channels: u8] [use_shared: u8] ([local_cb] if !use_shared)
-    //    [extra_sz: u32] [extra_bytes] [rans_bytes]
+    // 3. Serialize Compact Tile Payload
     std::vector<uint8_t> out;
     out.reserve(6 + local_cb.size() + extra_bytes.size() + rans_size);
     out.push_back(num_channels);
@@ -564,14 +615,15 @@ std::vector<uint8_t> encode_wavelet_planes(
                                   static_cast<uint8_t>(c), all_tokens, counts, extra_bits);
     }
 
-    return encode_tokens(all_tokens, counts, static_cast<uint8_t>(channels_coefs.size()), shared_codebook);
+    return encode_tokens(all_tokens, counts, static_cast<uint8_t>(channels_coefs.size()), shared_codebook, nullptr);
 }
 
 bool decode_wavelet_planes(
     const uint8_t* compressed_data, size_t compressed_size,
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
     std::vector<int32_t*>& out_channels_coefs,
-    const std::vector<uint8_t>* shared_codebook) {
+    const std::vector<uint8_t>* shared_codebook,
+    const DecodedCodebook* precompiled) {
 
     if (!compressed_data || compressed_size < 10) return false;
 
@@ -584,21 +636,30 @@ bool decode_wavelet_planes(
         return false;
     }
 
-    RansSymbol symbols[kNumContexts][kAlphabetSize];
-    uint8_t lut[kNumContexts][SCALE];
-    bool ctx_valid[kNumContexts] = {false};
+    DecodedCodebook local_dc;
+    const DecodedCodebook* dc = nullptr;
 
     if (use_shared == 1) {
-        if (!shared_codebook || shared_codebook->empty()) return false;
-        const uint8_t* cb_ptr = shared_codebook->data();
-        const uint8_t* cb_end = cb_ptr + shared_codebook->size();
-        if (!deserialize_tables(cb_ptr, cb_end, symbols, lut, ctx_valid)) {
-            return false;
+        if (precompiled) {
+            dc = precompiled;
+        } else {
+            if (!shared_codebook || !compile_decoded_codebook(shared_codebook->data(), shared_codebook->size(), local_dc)) {
+                return false;
+            }
+            dc = &local_dc;
         }
     } else if (use_shared == 0) {
-        if (!deserialize_tables(ptr, end, symbols, lut, ctx_valid)) {
+        RansSymbol symbols[kNumContexts][kAlphabetSize];
+        if (!deserialize_tables(ptr, end, symbols, local_dc.lut, local_dc.ctx_valid)) {
             return false;
         }
+        for (int c = 0; c < kNumContexts; ++c) {
+            for (int s = 0; s < kAlphabetSize; ++s) {
+                local_dc.start[c][s] = symbols[c][s].start;
+                local_dc.freq[c][s] = symbols[c][s].freq;
+            }
+        }
+        dc = &local_dc;
     } else {
         return false;
     }
@@ -639,12 +700,12 @@ bool decode_wavelet_planes(
     };
 
     auto decode_sym = [&](uint8_t ctx, uint8_t& out_sym) -> bool {
-        if (ctx >= kNumContexts || !ctx_valid[ctx]) return false;
+        if (ctx >= kNumContexts || !dc->ctx_valid[ctx]) return false;
         const uint32_t slot = r & (SCALE - 1);
-        const uint8_t s = lut[ctx][slot];
+        const uint8_t s = dc->lut[ctx][slot];
         if (s >= kAlphabetSize) return false;
-        const uint32_t freq = symbols[ctx][s].freq;
-        const uint32_t start = symbols[ctx][s].start;
+        const uint32_t freq = dc->freq[ctx][s];
+        const uint32_t start = dc->start[ctx][s];
         if (freq == 0) return false;
         r = freq * (r >> SCALE_BITS) + (slot - start);
         while (r < RANS_BYTE_L && ptr < end) {

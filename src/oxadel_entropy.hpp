@@ -44,15 +44,31 @@ double estimate_entropy_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]
 
 double estimate_codebook_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]);
 
-// 3. Shared Image-Wide 20-Context Codebook Builder
+// 3. Shared Image-Wide 20-Context Codebook Builder & Precompiled Tables
+struct EncodedCodebook {
+    uint16_t start[kNumContexts][kAlphabetSize];
+    uint16_t freq[kNumContexts][kAlphabetSize];
+    uint64_t rcp[kNumContexts][kAlphabetSize]; // Precomputed 44-bit reciprocal for division-free rANS
+};
+
+struct DecodedCodebook {
+    uint16_t start[kNumContexts][kAlphabetSize];
+    uint16_t freq[kNumContexts][kAlphabetSize];
+    uint8_t lut[kNumContexts][1u << 12];
+    bool ctx_valid[kNumContexts];
+};
+
 std::vector<uint8_t> build_shared_codebook(const uint32_t counts[kNumContexts][kAlphabetSize]);
+bool compile_encoded_codebook(const uint8_t* data, size_t size, EncodedCodebook& out);
+bool compile_decoded_codebook(const uint8_t* data, size_t size, DecodedCodebook& out);
 
 // 4. Token Encoder (rANS backwards pass using shared or local codebook)
 std::vector<uint8_t> encode_tokens(
     const std::vector<Token>& all_tokens,
     const uint32_t local_counts[kNumContexts][kAlphabetSize],
     uint8_t num_channels,
-    const std::vector<uint8_t>* shared_codebook = nullptr);
+    const std::vector<uint8_t>* shared_codebook = nullptr,
+    const EncodedCodebook* precompiled = nullptr);
 
 // 5. Consolidated Wavelet Tile Compressor & Streaming Causal Decompressor
 std::vector<uint8_t> encode_wavelet_planes(
@@ -64,7 +80,8 @@ bool decode_wavelet_planes(
     const uint8_t* compressed_data, size_t compressed_size,
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
     std::vector<int32_t*>& out_channels_coefs,
-    const std::vector<uint8_t>* shared_codebook = nullptr);
+    const std::vector<uint8_t>* shared_codebook = nullptr,
+    const DecodedCodebook* precompiled = nullptr);
 
 } // namespace oxadel::entropy
 

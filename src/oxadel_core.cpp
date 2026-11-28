@@ -578,4 +578,91 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
     }
 }
 
+void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
+                      const std::vector<LeafRecord>& leaves, uint8_t quality) {
+    // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 78) on wavelet tiles only
+    if (!pixels || quality >= 78 || width < 3 || height < 3 || channels == 0 || leaves.empty()) return;
+
+    const double t = (100.0 - static_cast<double>(quality)) / 100.0;
+    const double base_step = 1.35 + 56.0 * std::pow(t, 1.85);
+    const double fade = std::min(1.0, (78.0 - static_cast<double>(quality)) / 24.0);
+    const int32_t sigma = static_cast<int32_t>(std::lround(base_step * 0.85 * fade));
+    if (sigma < 3) return;
+
+    const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
+    const size_t row_bytes = static_cast<size_t>(width) * channels;
+    const int32_t center_w = sigma * 3; // Preserve subtle micro-detail while damping ringing
+
+    std::vector<uint8_t> prev_orig;
+    std::vector<uint8_t> cur_orig;
+
+    for (const auto& leaf : leaves) {
+        if (leaf.codec != OXADEL_CODEC_WAVELET) continue;
+        const uint32_t y_start = std::max<uint32_t>(1u, leaf.y);
+        const uint32_t y_end   = std::min<uint32_t>(height - 1u, leaf.y + leaf.h);
+        const uint32_t x_start = std::max<uint32_t>(1u, leaf.x);
+        const uint32_t x_end   = std::min<uint32_t>(width - 1u, leaf.x + leaf.w);
+        if (y_start >= y_end || x_start >= x_end) continue;
+
+        const uint32_t span_x0 = x_start - 1u;
+        const uint32_t span_w  = (x_end - x_start) + 2u;
+        const size_t span_bytes = static_cast<size_t>(span_w) * channels;
+        prev_orig.resize(span_bytes);
+        cur_orig.resize(span_bytes);
+
+        std::memcpy(prev_orig.data(),
+                    pixels + static_cast<size_t>(y_start - 1u) * row_bytes + static_cast<size_t>(span_x0) * channels,
+                    span_bytes);
+
+        for (uint32_t y = y_start; y < y_end; ++y) {
+            uint8_t* dst_row = pixels + static_cast<size_t>(y) * row_bytes;
+            const uint8_t* next_row = pixels + static_cast<size_t>(y + 1u) * row_bytes;
+            std::memcpy(cur_orig.data(), dst_row + static_cast<size_t>(span_x0) * channels, span_bytes);
+
+            const uint8_t* up_row = prev_orig.data();
+            const uint8_t* mid_row = cur_orig.data();
+
+            for (uint32_t x = x_start; x < x_end; ++x) {
+                const size_t loc = static_cast<size_t>(x - span_x0) * channels;
+                const uint8_t* pc = mid_row + loc;
+                const uint8_t* pl = pc - channels;
+                const uint8_t* pr = pc + channels;
+                const uint8_t* pu = up_row + loc;
+                const uint8_t* pd = next_row + static_cast<size_t>(x) * channels;
+
+                auto edge_diff = [&](const uint8_t* pn) -> int32_t {
+                    if (active_ch >= 3) {
+                        const int32_t dr = std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
+                        const int32_t dg = std::abs(static_cast<int32_t>(pn[1]) - pc[1]);
+                        const int32_t db = std::abs(static_cast<int32_t>(pn[2]) - pc[2]);
+                        return (dr + (dg << 1) + db) >> 2;
+                    }
+                    return std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
+                };
+
+                const int32_t dl = edge_diff(pl);
+                const int32_t dr = edge_diff(pr);
+                const int32_t du = edge_diff(pu);
+                const int32_t dd = edge_diff(pd);
+
+                const int32_t wl = (dl < sigma) ? (sigma - dl) : 0;
+                const int32_t wr = (dr < sigma) ? (sigma - dr) : 0;
+                const int32_t wu = (du < sigma) ? (sigma - du) : 0;
+                const int32_t wd = (dd < sigma) ? (sigma - dd) : 0;
+                const int32_t wsum = center_w + wl + wr + wu + wd;
+                if (wsum == center_w) continue;
+
+                const int32_t half = wsum >> 1;
+                const size_t dst_idx = static_cast<size_t>(x) * channels;
+                for (uint8_t c = 0; c < active_ch; ++c) {
+                    const int32_t acc = center_w * pc[c] + wl * pl[c] + wr * pr[c] + wu * pu[c] + wd * pd[c];
+                    dst_row[dst_idx + c] = static_cast<uint8_t>((acc + half) / wsum);
+                }
+            }
+
+            prev_orig.swap(cur_orig);
+        }
+    }
+}
+
 } // namespace oxadel::core

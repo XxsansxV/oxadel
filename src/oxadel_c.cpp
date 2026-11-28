@@ -573,14 +573,11 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
                     auto bands_cr = oxadel::wavelet::compute_subband_layout(cw_leaf, ch_leaf, lvl_c);
 
                     std::vector<int32_t> q_y(y_px), q_cb(c_px), q_cr(c_px);
+                    std::vector<float> y_deq(y_px, 0.0f);
                     const double sse_y = oxadel::wavelet::quantize_subbands_f32(
-                        coefs_y_f.data(), q_y.data(), bands_y, opt.quality, false, false);
+                        coefs_y_f.data(), q_y.data(), bands_y, opt.quality, false, false, y_deq.data());
 
                     // Wavelet-domain Chroma-from-Luma (CfL) using dequantized Y
-                    std::vector<float> y_deq(y_px);
-                    oxadel::wavelet::dequantize_subbands_f32(
-                        q_y.data(), y_deq.data(), bands_y, opt.quality, false, false);
-
                     const int8_t alpha_cb = oxadel::wavelet::compute_wavelet_cfl_alpha(
                         y_deq.data(), bands_y, coefs_cb_f.data(), bands_cb);
                     const int8_t alpha_cr = oxadel::wavelet::compute_wavelet_cfl_alpha(
@@ -695,12 +692,9 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
                         auto coefs_cg_f = oxadel::wavelet::forward_2d_f32(tile_cg.data(), leaf.w, leaf.h, lvl);
 
                         std::vector<int32_t> q_y(tile_px), q_co(tile_px), q_cg(tile_px);
+                        std::vector<float> y_deq(tile_px, 0.0f);
                         const double sse_y = oxadel::wavelet::quantize_subbands_f32(
-                            coefs_y_f.data(), q_y.data(), bands_y, opt.quality, false, false);
-
-                        std::vector<float> y_deq(tile_px);
-                        oxadel::wavelet::dequantize_subbands_f32(
-                            q_y.data(), y_deq.data(), bands_y, opt.quality, false, false);
+                            coefs_y_f.data(), q_y.data(), bands_y, opt.quality, false, false, y_deq.data());
 
                         const int8_t alpha_co = oxadel::wavelet::compute_wavelet_cfl_alpha(
                             y_deq.data(), bands_y, coefs_co_f.data(), bands_co);
@@ -895,6 +889,8 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
             }
         }
         std::vector<uint8_t> shared_cb;
+        oxadel::entropy::EncodedCodebook precompiled_enc_cb{};
+        const oxadel::entropy::EncodedCodebook* precompiled_enc_cb_ptr = nullptr;
         if (has_wavelet) {
             uint32_t global_counts[oxadel::entropy::kNumContexts][oxadel::entropy::kAlphabetSize] = {{0}};
             for (uint32_t i = 0; i < leaf_count; ++i) {
@@ -907,9 +903,12 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
                 }
             }
             shared_cb = oxadel::entropy::build_shared_codebook(global_counts);
+            if (oxadel::entropy::compile_encoded_codebook(shared_cb.data(), shared_cb.size(), precompiled_enc_cb)) {
+                precompiled_enc_cb_ptr = &precompiled_enc_cb;
+            }
         }
 
-        // Run Phase 2 (rANS encode using shared codebook) across threads
+        // Run Phase 2 (division-free rANS encode using precompiled shared codebook) across threads
         struct LeafPayload {
             uint8_t codec;
             uint8_t flags;
@@ -924,7 +923,8 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
             lp.codec = ld.codec;
             lp.flags = ld.flags;
             if (ld.codec == OXADEL_CODEC_WAVELET) {
-                auto body = oxadel::entropy::encode_tokens(ld.tokens, ld.counts, ld.num_wavelet_channels, &shared_cb);
+                auto body = oxadel::entropy::encode_tokens(
+                    ld.tokens, ld.counts, ld.num_wavelet_channels, &shared_cb, precompiled_enc_cb_ptr);
                 if (ld.has_cfl) {
                     lp.bytes.resize(2 + body.size());
                     lp.bytes[0] = static_cast<uint8_t>(ld.cfl_alpha[0]);
@@ -1198,6 +1198,16 @@ oxadel_status oxadel_decode(const uint8_t* data,
             }
         }
 
+        // Precompile shared decode codebook ONCE per image (avoids 80KB LUT rebuild per tile)
+        std::unique_ptr<oxadel::entropy::DecodedCodebook> precompiled_dec_cb;
+        if (shared_cb_ptr && !shared_cb_ptr->empty()) {
+            auto dc = std::make_unique<oxadel::entropy::DecodedCodebook>();
+            if (oxadel::entropy::compile_decoded_codebook(shared_cb_ptr->data(), shared_cb_ptr->size(), *dc)) {
+                precompiled_dec_cb = std::move(dc);
+            }
+        }
+        const oxadel::entropy::DecodedCodebook* precompiled_dec_cb_ptr = precompiled_dec_cb.get();
+
         oxadel_color_space color_space = static_cast<oxadel_color_space>(h.color_space);
 
         // Multi-threaded decoding setup
@@ -1283,7 +1293,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                         }
                         const int8_t alpha_co = static_cast<int8_t>(pl[0]);
                         const int8_t alpha_cg = static_cast<int8_t>(pl[1]);
-                        if (!oxadel::entropy::decode_wavelet_planes(pl.data() + 2, pl.size() - 2, all_bands, out_planes, shared_cb_ptr)) {
+                        if (!oxadel::entropy::decode_wavelet_planes(pl.data() + 2, pl.size() - 2, all_bands, out_planes, shared_cb_ptr, precompiled_dec_cb_ptr)) {
                             throw std::runtime_error("failed to decode wavelet bitstream");
                         }
 
@@ -1311,7 +1321,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                             }
                         }
                     } else {
-                        if (!oxadel::entropy::decode_wavelet_planes(pl.data(), pl.size(), all_bands, out_planes, shared_cb_ptr)) {
+                        if (!oxadel::entropy::decode_wavelet_planes(pl.data(), pl.size(), all_bands, out_planes, shared_cb_ptr, precompiled_dec_cb_ptr)) {
                             throw std::runtime_error("failed to decode wavelet bitstream");
                         }
 
@@ -1462,7 +1472,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     const int8_t alpha_cb = static_cast<int8_t>(pl[0]);
                     const int8_t alpha_cr = static_cast<int8_t>(pl[1]);
 
-                    if (!oxadel::entropy::decode_wavelet_planes(pl.data() + 2, pl.size() - 2, all_bands, out_planes, shared_cb_ptr)) {
+                    if (!oxadel::entropy::decode_wavelet_planes(pl.data() + 2, pl.size() - 2, all_bands, out_planes, shared_cb_ptr, precompiled_dec_cb_ptr)) {
                         throw std::runtime_error("failed to decode wavelet planes");
                     }
 
@@ -1566,7 +1576,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                     std::vector<int32_t> coefs(static_cast<size_t>(leaf.w) * leaf.h);
                     std::vector<int32_t*> out_planes = {coefs.data()};
 
-                    if (!oxadel::entropy::decode_wavelet_planes(pl.data(), pl.size(), all_bands, out_planes, shared_cb_ptr)) {
+                    if (!oxadel::entropy::decode_wavelet_planes(pl.data(), pl.size(), all_bands, out_planes, shared_cb_ptr, precompiled_dec_cb_ptr)) {
                         throw std::runtime_error("failed to decode grayscale wavelet planes");
                     }
 
@@ -1617,10 +1627,23 @@ oxadel_status oxadel_decode(const uint8_t* data,
             }
         }
 
-        // Boundary Deblocking Filter for actual quadtree leaf seams at lower quality (8-bit lossy)
-        if (bytes_per_sample == 1 && (h.flags & 1) == 0 &&
-            (opt.deblock != 0 || (h.flags & 2) != 0 || h.quality < 65)) {
-            oxadel::core::apply_deblock_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality);
+        // In-Loop Post-Processing for 8-bit lossy images:
+        // 1. Boundary Deblocking Filter on actual quadtree leaf seams (Q < 65 or explicit flag)
+        // 2. Edge-Preserving Loop Filter (EPF) suppressing wavelet ringing (Q < 78, skipped for pure palette/graphics)
+        if (bytes_per_sample == 1 && (h.flags & 1) == 0) {
+            if (opt.deblock != 0 || (h.flags & 2) != 0 || h.quality < 65) {
+                oxadel::core::apply_deblock_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality);
+            }
+            bool any_wavelet = false;
+            for (const auto& leaf : info.leaves) {
+                if (leaf.codec == OXADEL_CODEC_WAVELET) {
+                    any_wavelet = true;
+                    break;
+                }
+            }
+            if (any_wavelet && h.quality < 78) {
+                oxadel::core::apply_epf_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality);
+            }
         }
 
         out_image->pixels = pixel_buf_guard.release();
