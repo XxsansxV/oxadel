@@ -17,65 +17,313 @@
 
 ## Oxadel Highlights
 
-- **Adaptive hybrid quadtree tiling:** Every leaf chooses Wavelet, Palette (`K ∈ {32, 64, 128, 256}`), Predictive range coding, or Raw via single-pass Parseval RDO.
-- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), HVS CSF subband weighting, zero-bit causal L1 texture + `LL` Weber-Fechner luminance masking, context-adaptive & sign-prediction-aware 4×4 RDOQ, and wavelet-domain Chroma-from-Luma (CfL).
+- **Adaptive hybrid quadtree tiling:** Resolution-aware auto tiling (`256×256` for `< 8 MP`, `512×512` for `>= 8 MP`) where every leaf chooses Wavelet, Palette (`K ∈ {16, 32, 64, 128, 256}`), Predictive range coding, or Raw via Parseval RDO + post-Phase-2 codebook guard.
+- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), HVS CSF + frequency-weighted chromatic CSF subband weighting, zero-bit causal L1 texture + `LL` Weber-Fechner luminance masking, context-adaptive & sign-prediction-aware 4×4 RDOQ, and wavelet-domain Chroma-from-Luma (CfL).
 - **52-context rANS entropy engine:** Hybrid-uint magnitude coding (exact `1..8` without extra bits, up to `|v| = 540,676`), Paeth `LL` DPCM, 1-bit subband-all-zero skip, 6-state parent-conditioned 4×4 block-significance skipping, orientation-aware 4×4 scan (`HL` column-major, `LH`/`HH` row-major), causal oriented sign prediction (85–97% accurate), binary `is_last_nz`, compact varint shared codebooks, and precompiled division-free encode/decode tables.
-- **Edge-Preserving Loop Filter (EPF) & seam deblocking:** Leaf-scoped bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with a division-free 28-bit reciprocal table.
+- **2D contextual adaptive palette coder (Mode 4):** 8-neighbor (`256`-context) JBIG-style adaptive binary range coder for 2-color sharp/line-art graphics and 2D causal neighbor-match (`W, N, NW, NE`) + adaptive binary-tree index coder for 3–256 color UI/diagrams (beats `cjxl -d 0 -e 7` on 8K binary graphics by 39%).
+- **Multithreaded SIMD Edge-Preserving Loop Filter (EPF) & seam deblocking:** Deterministic strip-parallel bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with baseline x86-64 SSE2 and AArch64 NEON kernels.
 - **Self-healing Anti-Rot:** Optional `GF(2^8)` Reed-Solomon parity capable of repairing up to 2 corrupted tiles per stripe, backed by Castagnoli CRC-32C checksums.
-- **Portable SIMD & ARM64 support:** Explicit AArch64 NEON kernels (color conversion, CDF 9/7 lifting, EPF, Anti-Rot `GF(2^8)`), runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
+- **Portable SIMD & ARM64 support:** Explicit AArch64 NEON kernels (color conversion, CDF 9/7 lifting, EPF, Anti-Rot `GF(2^8)`), baseline x86-64 SSE2 EPF, runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
 - **Hardened C ABI:** Zero external dependencies (`OXADEL::oxadel` / `include/oxadel.h`), strict bounds/overflow checks, thread-safe exception containment, and 5,000-case mutation fuzz coverage under ASan/UBSan.
 
 See the full technical specification in [docs/oxadel-format.md](docs/oxadel-format.md).
 
 ## Oxadel Benchmarks (VCEG-M33 BD-Rate)
 
-Measured with `python3 scripts/bench_bd_rate.py ... --threads 1` against `libjpeg-turbo` (`optimize=True`, 4:2:0) and `cjxl -e 7`. Negative BD-Rate and positive BD-PSNR mean Oxadel wins.
+Measured with `python3 scripts/bench_bd_rate.py --threads 0` against `libjpeg-turbo` (`optimize=True`, 4:2:0) and `cjxl -e 7`. Negative BD-Rate and positive BD-PSNR mean Oxadel wins.
+
+### High-Resolution Corpus (`tests/data/highres/`)
+
+| Image | Resolution | vs JPEG 4:2:0 (PSNR) | vs JPEG 4:2:0 (SSIM) | vs JXL `-e 7` (PSNR) | vs JXL `-e 7` (SSIM) | Oxadel Enc / Dec (Q75) | JXL `-e 7` Enc / Dec (`d=1.0`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `roger-benz` (scenery) | 6192×4128 (25.6 MP) | **-23.6%**¹ | **-3.9%**¹ | +1.6% | +34.3% | 1.31 s / 0.53 s | 5.23 s / 0.34 s |
+| `siva-adimulam` (scenery) | 6697×4465 (29.9 MP) | **-29.3%**¹ | **-8.7%**¹ | **-7.5%** (+0.5 dB) | +21.0% | 1.12 s / 0.59 s | 7.10 s / 0.43 s |
+| `abishigan-raguraam` (scenery) | 11000×6191 (68.1 MP) | **-19.3%**¹ | **-2.1%**¹ | +7.4% | +12.0% | 4.02 s / 1.51 s | 12.43 s / 0.77 s |
+| `landscape_2k.png` (scenery) | 3072×2048 (6.3 MP) | **-37.0%** | **-22.0%** | +6.5% | +5.0% | 0.19 s / 0.10 s | 1.28 s / 0.10 s |
+| `test_maze_original.png` (8K flat/sharp) | 7680×4320 (33.2 MP) | **108.1 KB lossless**² | — | **108.1 KB lossless**² | — | 1.58 s / 0.67 s | 5.86 s / 0.41 s |
+
+> ¹ The three Unsplash `.jpg` sources were originally saved as JPEG Q88 4:2:0, creating a +9.5 to +11 dB `libjpeg-turbo` Q88 DCT-grid self-resonance spike (where JPEG Q88 > Q94). Outside that resonance band (e.g. `abishigan-raguraam` Q35 vs JPEG Q40), Oxadel is up to **68% smaller** at higher PSNR.
+>
+> ² On 8K `test_maze_original.png`, Oxadel hits exact lossless at **108.1 KB** (`0.03 bpp`) from Q65+, smaller than JPEG's entire lossy curve (`998–3,000 KB`) and JXL's entire lossy curve (`868–1,496 KB`). In native 8K RGBA lossless mode (126.6 MB raw): Oxadel **`109.1 KB`** vs `cjxl -d 0 -e 7` **`179.5 KB`** (-39.2%) vs PNG **`827.0 KB`** (-86.8%).
+
+### Standard Kodak & UI Corpus (`tests/data/standard/`)
 
 | Image | vs JPEG 4:2:0 (PSNR) | vs JPEG 4:2:0 (SSIM) | vs JPEG BD-PSNR | vs JXL `-e 7` (PSNR) | vs JXL `-e 7` (SSIM) |
 |---|---:|---:|---:|---:|---:|
-| `kodim01.png` (768×512) | **-29.2%** | **-24.5%** | **+2.8 dB** | **-1.8%** | +1.1% |
-| `kodim03.png` (768×512) | **-41.0%** | **-26.3%** | **+2.8 dB** | **-28.3%** | **-0.9%** |
-| `kodim05.png` (768×512) | **-31.6%** | **-24.2%** | **+3.0 dB** | **-12.0%** | **-0.9%** |
-| `kodim23.png` (768×512) | **-44.6%** | **-29.9%** | **+2.3 dB** | **-27.9%** | **-3.7%** |
-| `test_synthetic_ui.png` (960×640) | **-64.1%** | **-59.4%** | n/a | **-44.8%** | **-38.7%** |
-| `landscape_2k.png` (3072×2048, 4T) | **-40.4%** | **-19.0%** | **+1.2 dB** | **-2.1%** | +10.5% |
+| `kodim01.png` (768×512) | **-29.1%** | **-25.6%** | **+2.8 dB** | **-1.4%** | **0.0%** |
+| `kodim03.png` (768×512) | **-40.0%** | **-27.7%** | **+2.7 dB** | **-27.1%** | **-2.9%** |
+| `kodim05.png` (768×512) | **-30.4%** | **-25.3%** | **+2.9 dB** | **-10.4%** | **-2.2%** |
+| `kodim23.png` (768×512) | **-42.2%** | **-31.2%** | **+2.1 dB** | **-24.7%** | **-5.9%** |
+| `test_synthetic_ui.png` (960×640) | **11.5–17.7 KB** (54.6–98.2 dB) | — | — | **+29.1 dB BD-PSNR** | — |
 
-**Throughput (`kodim01.png`, 768×512, Q75, 141.2 KB, x86-64):**
-- **4 threads:** encode ~27.4 ms, decode ~12.3 ms.
-- **`landscape_2k.png` (6.3 MP, 4 threads):** encode ~164–272 ms (vs `cjxl -e 7` ~1,373–2,408 ms), decode ~111 ms at Q65.
+---
 
-> Oxadel beats `libjpeg-turbo` decisively across every image (`-29%` to `-64%` PSNR BD-Rate, `+2.3` to `+3.0 dB` on Kodak), beats `cjxl -e 7` on **RGB PSNR on all 6 images**, and beats `cjxl -e 7` on **perceptual Y-SSIM on 4 of 5 benchmark fixtures** (`kodim03`, `kodim05`, `kodim23`, `test_synthetic_ui`) while sitting within `+1.1%` on `kodim01`.
+## Compiling from Source
 
-## Oxadel Quick Start
+Oxadel (`liboxadel`) has **zero external library dependencies** — only a C++17 compiler, CMake, and standard system threads (`pthreads` / Win32 threads).
 
-Build the native `liboxadel` shared library and run the C++ & Python test suites:
+### Prerequisites
+
+- **C++17 compiler:** GCC 9+, Clang 10+, Apple Clang, or MSVC 2019+
+- **CMake:** 3.16 or newer
+- **Optional (for Python bindings & CLI):** Python 3.10+, `pip`, `pillow`, `numpy` (and `pybind11` + `zstandard` if also building the legacy `wimf` C++ extensions)
+
+### Linux & macOS (x86-64 and ARM64 / Apple Silicon)
 
 ```bash
-cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+git clone https://github.com/benchware/WorstImageFormat.git oxadel
+cd oxadel
+
+# Configure and compile liboxadel (shared library) + C++ test suite
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DWIMF_BUILD_TESTS=ON
 cmake --build build -j
-ctest --test-dir build --output-on-failure
-pytest tests/oxadel/test_oxadel.py tests/oxadel/test_monotonicity.py -v
 ```
 
-Use Oxadel from Python (`oxadel/api.py` automatically discovers `build/liboxadel.so`, `cmake-build/`, `/opt/homebrew/lib`, or `OXADEL_LIB_PATH`):
+This produces:
+- `build/liboxadel.so` (Linux) or `build/liboxadel.dylib` (macOS)
+- `build/libwimf.so` / `build/libwimf.dylib` (legacy WIMF C core)
+- `build/wimf-native` (standalone PGM/PPM ↔ WIMF CLI when `-DWIMF_BUILD_TOOLS=ON`)
+
+To compile **only** `liboxadel` without tests or legacy tools:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=OFF -DWIMF_BUILD_TOOLS=OFF
+cmake --build build --target oxadel -j
+```
+
+To install `liboxadel`, `include/oxadel.h`, and CMake package configs system-wide (e.g. `/usr/local` or `/opt/homebrew`):
+
+```bash
+cmake --install build --prefix /usr/local
+```
+
+### Windows (MSVC)
+
+```powershell
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON
+cmake --build build --config Release -j
+ctest --test-dir build -C Release --output-on-failure
+```
+
+This produces `build\Release\oxadel.dll` and `build\Release\oxadel.lib`.
+
+### Useful CMake Options
+
+| Option | Default | Description |
+|---|---|---|
+| `BUILD_SHARED_LIBS` | `OFF` | Set `ON` to build `liboxadel.so`/`.dylib`/`oxadel.dll` (required for the Python `ctypes` API). |
+| `CMAKE_BUILD_TYPE` | — | `Release` for optimized builds, `RelWithDebInfo` for profiling/sanitizers. |
+| `WIMF_BUILD_TESTS` | `ON` | Builds CTest targets including `oxadel_abi_matrix`, `oxadel_palette`, and `oxadel_fuzz_parser`. |
+| `WIMF_BUILD_TOOLS` | `ON` | Builds the standalone `wimf-native` binary. |
+| `WIMF_BUILD_BENCHMARKS` | `OFF` | Builds native SIMD micro-benchmarks (`wimf-simd-bench`, `wimf-rd-sweep`). |
+
+### Running Tests & Sanitizers
+
+```bash
+# Native C/C++ tests (8 targets: ABI matrix, palette coder, 5,000-case fuzz parser, SIMD kernels)
+ctest --test-dir build --output-on-failure
+
+# Python tests (roundtrip, anti-rot, multithreading, monotonicity on standard & 6–68 MP high-res images)
+pytest tests/oxadel/test_oxadel.py tests/oxadel/test_monotonicity.py tests/oxadel/test_fullsize_monotonicity.py -v
+
+# AddressSanitizer + UndefinedBehaviorSanitizer verification
+cmake -S . -B build-asan -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --build build-asan --target oxadel_palette_test oxadel_abi_matrix_test oxadel_fuzz_parser_test -j
+./build-asan/oxadel_palette_test
+./build-asan/oxadel_abi_matrix_test
+./build-asan/oxadel_fuzz_parser_test
+```
+
+---
+
+## Installation (Python & CLI)
+
+### 1. From Source (Recommended for Oxadel)
+
+First compile the shared `liboxadel` library (see [Compiling from Source](#compiling-from-source)), then install the Python package (which exposes the `oxadel` module, Pillow plugin, and `oxadel` CLI):
+
+```bash
+# Build native liboxadel first
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build build --target oxadel -j
+
+# Editable install for development (or drop -e for a regular install)
+python3 -m pip install -e .
+```
+
+> **Library discovery:** `oxadel/api.py` automatically searches `OXADEL_LIB_PATH`, the repository root, `oxadel/`, `build/`, `cmake-build/`, `/opt/homebrew/lib`, `/usr/local/lib`, and `/usr/lib` for `liboxadel.so`, `liboxadel.dylib`, or `oxadel.dll`. If you install outside those locations (or on Windows under `build/Release/`), set:
+> ```bash
+> export OXADEL_LIB_PATH=/path/to/liboxadel.so   # PowerShell: $env:OXADEL_LIB_PATH="...\oxadel.dll"
+> ```
+
+### 2. Published Package (Legacy WIMF)
+
+Pre-built wheels for the upstream `wimf` package (Python 3.10–3.14 on Linux x86-64, Linux ARM64 `manylinux_2_28_aarch64`, Windows x86-64, macOS Intel, and macOS Apple Silicon) can be installed via:
+
+```bash
+python3 -m pip install wimf
+```
+
+---
+
+## Usage
+
+### Command-Line Interface (`oxadel`)
+
+After `pip install`, use the `oxadel` command (or `python3 -m oxadel.commands` directly from a source checkout):
+
+```bash
+# Lossy encode (quality 1..100, default 80)
+oxadel encode photo.png photo.oxd --quality 75
+
+# Bit-exact lossless encode
+oxadel encode diagram.png diagram.oxd --lossless
+
+# Archival encode with Reed-Solomon Anti-Rot self-healing parity & explicit thread count
+oxadel encode master.png master.oxadel --quality 90 --anti-rot --threads 8
+
+# Override tile size (0 = auto: 256 for <8 MP, 512 for >=8 MP)
+oxadel encode huge_8k.png huge_8k.oxd --quality 80 --max-tile 512
+
+# Decode to PNG, JPEG, PPM, etc.
+oxadel decode photo.oxd restored.png --threads 0
+
+# Inspect container header & properties without full pixel decode
+oxadel inspect photo.oxd
+```
+
+### Python API (`import oxadel`)
 
 ```python
 from PIL import Image
 import oxadel
 
 img = Image.open("tests/data/standard/kodim01.png")
-data = oxadel.encode(img, quality=75, threads=4)       # or lossless=True, anti_rot=True, target_bytes=...
-decoded = oxadel.decode(data, threads=4)
+
+# Encode to bytes (quality 1..100, threads=0 uses all CPU cores)
+data = oxadel.encode(img, quality=75, threads=0)
+
+# Bit-exact lossless
+lossless_data = oxadel.encode(img, lossless=True)
+
+# Target file-size rate control (native C bisection)
+budget_data = oxadel.encode(img, target_bytes=100_000)
+
+# Self-healing Anti-Rot + UTF-8 JSON metadata
+archival_data = oxadel.encode(
+    img,
+    quality=85,
+    anti_rot=True,
+    metadata='{"author": "Oxadel", "license": "CC0"}',
+)
+
+# Decode from bytes
+decoded = oxadel.decode(data, threads=0)
 decoded.pil.save("decoded.png")
+print(decoded.width, decoded.height, decoded.channels, decoded.was_repaired)
+
+# File helpers & fast header inspection
+oxadel.save("photo.oxd", img, quality=80)
+loaded = oxadel.open("photo.oxd")
 print(oxadel.inspect(data))
 ```
 
-Or via the CLI:
+#### Python `oxadel.encode()` Options
+
+| Option | Values | Default | Description |
+|---|---|---|---|
+| `quality` | `1`–`100` | `80` | Continuous lossy quality scale (`98+` routes to bit-exact lossless). |
+| `lossless` | `bool` | `False` | Require 100% bit-exact pixel reconstruction. |
+| `max_tile` | `0`, `64`–`1024` | `0` | Maximum quadtree tile size (`0` = auto: `256` for `<8 MP`, `512` for `>=8 MP`). |
+| `min_tile` | `None` or `16`–`1024` | `None` | Minimum adaptive tile size (`None` = auto: `max_tile` for photos, `64` for graphics). |
+| `threads` | `0` or positive `int` | `0` | Worker thread count (`0` = automatic multi-core concurrency). |
+| `anti_rot` | `bool` | `False` | Append `GF(2^8)` Reed-Solomon parity (repairs up to 2 corrupted tiles per stripe). |
+| `target_bytes` | `None` or `int` | `None` | Native C bisection rate control targeting `<= target_bytes`. |
+| `metadata` | `None` or `str` | `None` | Optional UTF-8 metadata string (e.g. JSON) stored in the container. |
+| `tile_codec` | `OXADEL_CODEC_*` | `0` (`AUTO`) | Force `AUTO`, `WAVELET`, `PALETTE`, `PREDICTIVE`, or `RAW`. |
+| `color_space` | `OXADEL_COLOR_*` | `0` (`AUTO`) | Force `AUTO`, `GRAY`, `RGB`, `YCOCG_R`, `YCBCR_444`, or `YCBCR_420`. |
+
+### Pillow Plugin
+
+Importing `oxadel` automatically registers `.oxd`, `.oxadel`, `.oxy`, and `.oxif` with Pillow:
+
+```python
+from PIL import Image
+import oxadel  # registers the OXADEL Pillow plugin
+
+img = Image.open("photo.png")
+img.save("photo.oxd", quality=80, anti_rot=True)
+
+restored = Image.open("photo.oxd")
+restored.save("restored.png")
+```
+
+### C / C++ Embedding (`include/oxadel.h`)
+
+Link against `OXADEL::oxadel` (via `add_subdirectory`) or `WIMF::oxadel` (after `cmake --install` + `find_package(WIMF REQUIRED)`):
+
+```c
+#include "oxadel.h"
+#include <stdio.h>
+
+int roundtrip_rgb(const uint8_t* rgb, uint32_t w, uint32_t h) {
+    oxadel_image_view view = {
+        .data = rgb, .width = w, .height = h,
+        .channels = 3, .bytes_per_sample = 1, .row_stride = (size_t)w * 3
+    };
+
+    oxadel_encode_options enc_opt;
+    oxadel_encode_options_init(&enc_opt);
+    enc_opt.quality = 80;
+    enc_opt.threads = 0; /* auto */
+
+    uint8_t* oxd_bytes = NULL;
+    size_t oxd_size = 0;
+    oxadel_status st = oxadel_encode(&view, &enc_opt, &oxd_bytes, &oxd_size);
+    if (st.code != OXADEL_STATUS_OK) {
+        fprintf(stderr, "encode error: %s\n", st.message);
+        return 1;
+    }
+
+    oxadel_decode_options dec_opt;
+    oxadel_decode_options_init(&dec_opt);
+    oxadel_decoded_image dec = {0};
+    st = oxadel_decode(oxd_bytes, oxd_size, &dec_opt, &dec);
+    oxadel_free_buffer(oxd_bytes);
+    if (st.code != OXADEL_STATUS_OK) {
+        fprintf(stderr, "decode error: %s\n", st.message);
+        return 1;
+    }
+
+    /* Use dec.pixels (dec.width x dec.height x dec.channels) ... */
+    oxadel_free_image(&dec);
+    return 0;
+}
+```
+
+Compile directly against an installed or local build:
 
 ```bash
-oxadel encode photo.png photo.oxd --quality 80
-oxadel decode photo.oxd restored.png
-oxadel inspect photo.oxd
+cc example.c -Iinclude -Lbuild -Wl,-rpath,'$ORIGIN/build' -loxadel -o example
+```
+
+### Running Benchmarks
+
+```bash
+# Default high-resolution corpus (tests/data/highres/, 6–68 MP)
+python3 scripts/bench_bd_rate.py --threads 0
+
+# Standard Kodak & synthetic UI corpus (tests/data/standard/)
+python3 scripts/bench_bd_rate.py --standard --threads 0
+
+# Specific images (skip JPEG XL with --no-jxl if cjxl/djxl are not installed)
+python3 scripts/bench_bd_rate.py path/to/image.png --threads 0
 ```
 
 ---
@@ -97,25 +345,9 @@ This repository also retains the original WIMF Python frontend and portable C++1
 - Indexed WIM2 chrono states with random state decoding.
 - Portable C++17 kernels with NEON and AVX2 SIMD acceleration and a Python reference fallback.
 
-### Installation
+### WIMF Installation
 
-Install the published package with Python 3.10 or newer:
-
-```bash
-python -m pip install wimf
-```
-
-CI and release workflows target Linux x86-64, Linux ARM64 (`manylinux_2_28_aarch64`), Windows x86-64, macOS Intel, and macOS Apple Silicon across CPython 3.10–3.14.
-
-For local development (including Oxadel):
-
-```bash
-cmake -S . -B build -DBUILD_SHARED_LIBS=ON -DWIMF_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-python -m pip install -e .
-```
-
-Source installations require a C++17 compiler and pybind11 for WIMF extensions, and CMake for `liboxadel`.
+See [Compiling from Source](#compiling-from-source) and [Installation (Python & CLI)](#installation-python--cli) above. The legacy `wimf` package requires a C++17 compiler and `pybind11` when building from source, or can be installed from PyPI (`python3 -m pip install wimf`).
 
 ## Choose a configuration
 
@@ -305,10 +537,10 @@ See the [Oxadel format & architecture guide](docs/oxadel-format.md), [WIM2 forma
 
 CI separates Python quality, cross-platform API/feature tests (Linux x86-64, Linux ARM64, Windows, macOS Apple Silicon), legacy decode compatibility, standalone C++ (including Oxadel CTest targets), ASan/UBSan sanitizers (x86-64 & ARM64 with 5,000-case Oxadel parser fuzzing), packaging, visual evidence, and non-blocking performance measurements. Active next priorities:
 
-- Close the remaining ~6–8% perceptual SSIM gap vs JPEG XL via RDOQ soft-thresholding and an XYB/opponent perceptual color space.
+- Close the remaining high-res perceptual Y-SSIM gap vs JPEG XL (`+5%` to `+34%` on 6–68 MP scenery) via an optional XYB/opponent perceptual color space (`OXADEL_COLOR_XYB`) and Butteraugli/SSIMULACRA2 tracking.
 - Implement `use_roi` and progressive `target_layer` decode in the Oxadel C ABI (`include/oxadel.h`) and extend lossy wavelets to 10/12/16-bit HDR.
 - Bundle `liboxadel` directly into Python wheels (including `manylinux_2_28_aarch64`) and add a standalone dependency-free `oxadel` native CLI.
-- Add runtime-dispatched x86-64 AVX2 kernels mirroring Oxadel's AArch64 NEON kernels and parallelize EPF across tiles.
+- Add runtime-dispatched x86-64 AVX2 kernels (wavelet lifting & color conversion) mirroring Oxadel's AArch64 NEON kernels.
 - Preserve legacy WIMF v1/v2/v3 decoding and conformance suites alongside Oxadel.
 
 Target performance is at least 10 MP/s Balanced encoding and 50 MP/s decoding on reference hardware; benchmark results are hardware-dependent and are not claimed until measured.
