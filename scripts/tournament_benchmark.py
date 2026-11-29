@@ -108,7 +108,7 @@ def benchmark_jpeg(input_path: str, quality: int, orig_bytes: bytes):
     return file_size, enc_ms, dec_ms, psnr
 
 def main():
-    test_image_path = "test_glacier_lake_original.png"
+    test_image_path = "tests/data/standard/test_glacier_lake_original.png"
     if not os.path.exists(test_image_path):
         print(f"Error: {test_image_path} not found")
         return 1

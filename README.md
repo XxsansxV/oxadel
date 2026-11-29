@@ -63,7 +63,7 @@ Use Oxadel from Python (`oxadel/api.py` automatically discovers `build/liboxadel
 from PIL import Image
 import oxadel
 
-img = Image.open("tests/data/kodim01.png")
+img = Image.open("tests/data/standard/kodim01.png")
 data = oxadel.encode(img, quality=75, threads=4)       # or lossless=True, anti_rot=True, target_bytes=...
 decoded = oxadel.decode(data, threads=4)
 decoded.pil.save("decoded.png")

@@ -136,7 +136,7 @@ class TestOxadelEngine(unittest.TestCase):
     def test_monotonicity_across_quality_ladder(self):
         """Size and visual fidelity (PSNR) must be strictly monotonic across the quality range on natural content."""
         # Use a photographic patch or natural crop
-        lake_path = Path(__file__).resolve().parents[2] / "test_glacier_lake_original.png"
+        lake_path = Path(__file__).resolve().parents[2] / "tests" / "data" / "standard" / "test_glacier_lake_original.png"
         if lake_path.exists():
             test_img = Image.open(lake_path).crop((100, 100, 356, 356)).convert("RGB")
         else:

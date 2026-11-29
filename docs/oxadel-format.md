@@ -119,9 +119,8 @@ Implemented in `src/oxadel_entropy.hpp` and `src/oxadel_entropy.cpp`:
 Run the fair VCEG-M33 BD-Rate harness against `libjpeg-turbo` (`optimize=True`) and `cjxl -e 7`:
 
 ```bash
-python3 scripts/bench_bd_rate.py \
-  tests/data/kodim01.png tests/data/kodim03.png tests/data/kodim05.png \
-  tests/data/kodim23.png tests/data/test_synthetic_ui.png --threads 1
+python3 scripts/bench_bd_rate.py --threads 0       # High-res corpus (tests/data/highres/)
+python3 scripts/bench_bd_rate.py --standard --threads 1  # Legacy standard corpus (tests/data/standard/)
 ```
 
 Reference measurements (`threads=1`, negative BD-Rate / positive BD-PSNR = Oxadel wins):

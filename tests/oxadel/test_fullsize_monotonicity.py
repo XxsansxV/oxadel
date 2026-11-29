@@ -26,22 +26,34 @@ import oxadel
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "tests" / "data"
+STANDARD = DATA / "standard"
+HIGHRES = DATA / "highres"
 
 PHOTO_LADDER = [50, 70, 80, 85, 90, 93, 95, 97, 99]
-BIG_LADDER = [75, 85, 90, 93, 95, 97, 99]
+HIGHRES_LADDER = [50, 75, 85, 93, 97, 99]
 
 
 def _psnr(a: np.ndarray, b: np.ndarray) -> float:
-    diff = a.astype(np.float64) - b.astype(np.float64)
-    mse = float(np.mean(diff * diff))
+    # Strip-wise float64 accumulation avoids multi-GB temporaries on 25-68 MP images
+    sse = 0.0
+    h = a.shape[0]
+    for y in range(0, h, 512):
+        diff = a[y : y + 512].astype(np.float64) - b[y : y + 512].astype(np.float64)
+        sse += float(np.sum(diff * diff))
+    mse = sse / float(a.size)
     return float("inf") if mse == 0.0 else 10.0 * math.log10((255.0 ** 2) / mse)
 
 
+def _normalize_image(image: Image.Image) -> Image.Image:
+    return image if image.mode in ("L", "RGB", "RGBA") else image.convert("RGB")
+
+
 def _run_ladder(image: Image.Image, ladder):
-    original = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    img = _normalize_image(image)
+    original = np.asarray(img, dtype=np.uint8)
     sizes, psnrs = [], []
     for q in ladder:
-        data = oxadel.encode(image, quality=q)
+        data = oxadel.encode(img, quality=q)
         decoded = oxadel.decode(data)
         sizes.append(len(data))
         psnrs.append(_psnr(original, np.frombuffer(decoded.raw_bytes, dtype=np.uint8)
@@ -50,8 +62,9 @@ def _run_ladder(image: Image.Image, ladder):
 
 
 def _assert_monotonic(image: Image.Image, ladder, label: str):
-    original = np.asarray(image.convert("RGB"), dtype=np.uint8)
-    sizes, psnrs = _run_ladder(image, ladder)
+    img = _normalize_image(image)
+    original = np.asarray(img, dtype=np.uint8)
+    sizes, psnrs = _run_ladder(img, ladder)
 
     for i in range(1, len(ladder)):
         assert sizes[i] >= sizes[i - 1], (
@@ -65,8 +78,8 @@ def _assert_monotonic(image: Image.Image, ladder, label: str):
             f"vs Q{ladder[i - 1]} ({psnrs[i - 1]:.3f} dB)"
         )
 
-    lossless = oxadel.encode(image, lossless=True)
-    q99 = oxadel.encode(image, quality=99)
+    lossless = oxadel.encode(img, lossless=True)
+    q99 = oxadel.encode(img, quality=99)
     # Q99 routes through the lossless path. The container header records the
     # requested quality (99 vs 80), so the byte streams differ in the header and
     # its checksum; what must hold is equal size and an exact round-trip.
@@ -85,13 +98,13 @@ def _assert_monotonic(image: Image.Image, ladder, label: str):
 @pytest.mark.parametrize(
     "path",
     [
-        ROOT / "test_glacier_lake_original.png",
-        ROOT / "test_blue_fox_original.png",
-        DATA / "kodim01.png",
-        DATA / "kodim03.png",
-        DATA / "kodim05.png",
-        DATA / "kodim23.png",
-        DATA / "test_synthetic_ui.png",
+        STANDARD / "test_glacier_lake_original.png",
+        STANDARD / "test_blue_fox_original.png",
+        STANDARD / "kodim01.png",
+        STANDARD / "kodim03.png",
+        STANDARD / "kodim05.png",
+        STANDARD / "kodim23.png",
+        STANDARD / "test_synthetic_ui.png",
     ],
     ids=lambda p: Path(p).name,
 )
@@ -101,8 +114,18 @@ def test_fullsize_photo_monotonicity(path):
     _assert_monotonic(Image.open(path), PHOTO_LADDER, Path(path).name)
 
 
-def test_large_image_monotonicity():
-    path = DATA / "landscape_2k.png"
-    if not path.exists():
+@pytest.mark.parametrize(
+    "path",
+    [
+        HIGHRES / "landscape_2k.png",
+        HIGHRES / "roger-benz-mypcmUsi_5c-unsplash.jpg",
+        HIGHRES / "siva-adimulam-lP_lGoSDcSE-unsplash.jpg",
+        HIGHRES / "abishigan-raguraam-NDbpr6c_1yQ-unsplash.jpg",
+        HIGHRES / "test_maze_original.png",
+    ],
+    ids=lambda p: Path(p).name,
+)
+def test_highres_image_monotonicity(path):
+    if not Path(path).exists():
         pytest.skip(f"missing fixture {path}")
-    _assert_monotonic(Image.open(path), BIG_LADDER, "landscape_2k.png")
+    _assert_monotonic(Image.open(path), HIGHRES_LADDER, Path(path).name)

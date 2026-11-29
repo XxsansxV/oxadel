@@ -79,39 +79,37 @@ class TestOxadelMonotonicity(unittest.TestCase):
         self._verify_image_monotonicity(self.gradient, "Gradient")
 
     def test_photo_monotonicity(self):
-        photo_path = Path("test_blue_fox_original.png")
+        photo_path = Path("tests/data/standard/test_blue_fox_original.png")
         if photo_path.exists():
             img = Image.open(photo_path).convert("RGB").resize((160, 120))
             self._verify_image_monotonicity(img, "Blue Fox Crop")
 
     def test_graphics_monotonicity(self):
-        ui_path = Path("tests/data/test_synthetic_ui.png")
-        if not ui_path.exists():
-            ui_path = Path("test_synthetic_ui.png")
+        ui_path = Path("tests/data/standard/test_synthetic_ui.png")
         if ui_path.exists():
             img = Image.open(ui_path).convert("RGB").resize((160, 120))
             self._verify_image_monotonicity(img, "Synthetic UI Crop")
 
     def test_kodim01_full_size_monotonicity(self):
-        p = Path("tests/data/kodim01.png")
+        p = Path("tests/data/standard/kodim01.png")
         if p.exists():
             img = Image.open(p).convert("RGB")
             self._verify_image_monotonicity(img, "Kodim01 Full")
 
     def test_kodim03_full_size_monotonicity(self):
-        p = Path("tests/data/kodim03.png")
+        p = Path("tests/data/standard/kodim03.png")
         if p.exists():
             img = Image.open(p).convert("RGB")
             self._verify_image_monotonicity(img, "Kodim03 Full")
 
     def test_kodim23_full_size_monotonicity(self):
-        p = Path("tests/data/kodim23.png")
+        p = Path("tests/data/standard/kodim23.png")
         if p.exists():
             img = Image.open(p).convert("RGB")
             self._verify_image_monotonicity(img, "Kodim23 Full")
 
     def test_synthetic_ui_full_monotonicity(self):
-        p = Path("tests/data/test_synthetic_ui.png")
+        p = Path("tests/data/standard/test_synthetic_ui.png")
         if p.exists():
             img = Image.open(p).convert("RGB")
             self._verify_image_monotonicity(img, "Synthetic UI Full")

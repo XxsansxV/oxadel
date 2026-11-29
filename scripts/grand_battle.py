@@ -221,8 +221,8 @@ def run_lossless_round():
     print("=" * 90)
 
     images = [
-        ("Lake McDonald (Nature)", "test_glacier_lake_original.png"),
-        ("Arctic Blue Fox (Wildlife)", "test_blue_fox_original.png"),
+        ("Lake McDonald (Nature)", "tests/data/standard/test_glacier_lake_original.png"),
+        ("Arctic Blue Fox (Wildlife)", "tests/data/standard/test_blue_fox_original.png"),
         ("Codec Diagram (Graphic/Text)", ".github/assets/codec-preview.png"),
     ]
 
@@ -268,7 +268,7 @@ def run_anti_rot_battle():
     print("Testing recovery behavior when 50 consecutive bytes are destroyed by media corruption")
     print("=" * 90)
 
-    img = Image.open("test_glacier_lake_original.png").convert("RGB")
+    img = Image.open("tests/data/standard/test_glacier_lake_original.png").convert("RGB")
     orig_bytes = img.tobytes()
 
     # 1. OXIF with Anti-Rot
@@ -287,7 +287,7 @@ def run_anti_rot_battle():
     # 2. JPEG XL
     out_jxl = "/tmp/battle_corrupt.jxl"
     dec_jxl = "/tmp/battle_jxl_dec.png"
-    subprocess.run(["ffmpeg", "-y", "-i", "test_glacier_lake_original.png", "-c:v", "libjxl", out_jxl],
+    subprocess.run(["ffmpeg", "-y", "-i", "tests/data/standard/test_glacier_lake_original.png", "-c:v", "libjxl", out_jxl],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     with open(out_jxl, "rb") as f: jxl_bytes = bytearray(f.read())
     jxl_bytes[len(jxl_bytes)//2 : len(jxl_bytes)//2 + 50] = b"\xAA" * 50
@@ -301,7 +301,7 @@ def run_anti_rot_battle():
     # 3. WebP
     out_webp = "/tmp/battle_corrupt.webp"
     dec_webp = "/tmp/battle_webp_dec.png"
-    subprocess.run(["ffmpeg", "-y", "-i", "test_glacier_lake_original.png", "-c:v", "libwebp", out_webp],
+    subprocess.run(["ffmpeg", "-y", "-i", "tests/data/standard/test_glacier_lake_original.png", "-c:v", "libwebp", out_webp],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     with open(out_webp, "rb") as f: webp_bytes = bytearray(f.read())
     webp_bytes[len(webp_bytes)//2 : len(webp_bytes)//2 + 50] = b"\xAA" * 50
@@ -315,7 +315,7 @@ def run_anti_rot_battle():
     # 4. Standard JPEG
     out_jpg = "/tmp/battle_corrupt.jpg"
     dec_jpg = "/tmp/battle_jpg_dec.png"
-    subprocess.run(["ffmpeg", "-y", "-i", "test_glacier_lake_original.png", out_jpg],
+    subprocess.run(["ffmpeg", "-y", "-i", "tests/data/standard/test_glacier_lake_original.png", out_jpg],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     with open(out_jpg, "rb") as f: jpg_bytes = bytearray(f.read())
     jpg_bytes[len(jpg_bytes)//2 : len(jpg_bytes)//2 + 50] = b"\xAA" * 50
@@ -355,17 +355,17 @@ def main():
     print("=" * 90)
 
     # Round 1: Natural Landscape Photography
-    run_round("NATURAL LANDSCAPE PHOTOGRAPHY", "test_glacier_lake_original.png")
+    run_round("NATURAL LANDSCAPE PHOTOGRAPHY", "tests/data/standard/test_glacier_lake_original.png")
 
     # Round 2: Fine-Texture Wildlife Photography
-    run_round("FINE-TEXTURE WILDLIFE PHOTOGRAPHY", "test_blue_fox_original.png")
+    run_round("FINE-TEXTURE WILDLIFE PHOTOGRAPHY", "tests/data/standard/test_blue_fox_original.png")
 
     # Round 3: Graphic / Diagram / UI Banner
     run_round("GRAPHIC / DIAGRAM / UI BANNER", ".github/assets/codec-preview.png")
 
     # Round 4: Ultra-High-Resolution 2K/3K Photography Showdown
-    if os.path.exists("tests/data/landscape_2k.png"):
-        run_round("ULTRA-HIGH-RES 2K/3K PHOTOGRAPHY (3072x2048)", "tests/data/landscape_2k.png")
+    if os.path.exists("tests/data/highres/landscape_2k.png"):
+        run_round("ULTRA-HIGH-RES 2K/3K PHOTOGRAPHY (3072x2048)", "tests/data/highres/landscape_2k.png")
 
     # Round 5: 100% Bit-Exact Lossless Showdown
     run_lossless_round()

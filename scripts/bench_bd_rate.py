@@ -17,6 +17,7 @@ positive BD-Rate means Oxadel uses MORE bytes than the reference codec.
 from __future__ import annotations
 
 import argparse
+import gc
 import io
 import math
 import os
@@ -37,48 +38,73 @@ sys.path.insert(0, str(ROOT))
 import oxadel  # noqa: E402
 
 
-DEFAULT_IMAGES = [
-    ROOT / "tests" / "data" / "kodim01.png",
-    ROOT / "tests" / "data" / "kodim03.png",
-    ROOT / "tests" / "data" / "kodim05.png",
-    ROOT / "tests" / "data" / "kodim23.png",
-    ROOT / "tests" / "data" / "test_synthetic_ui.png",
+HIGHRES_IMAGES = [
+    ROOT / "tests" / "data" / "highres" / "roger-benz-mypcmUsi_5c-unsplash.jpg",
+    ROOT / "tests" / "data" / "highres" / "siva-adimulam-lP_lGoSDcSE-unsplash.jpg",
+    ROOT / "tests" / "data" / "highres" / "abishigan-raguraam-NDbpr6c_1yQ-unsplash.jpg",
+    ROOT / "tests" / "data" / "highres" / "test_maze_original.png",
+    ROOT / "tests" / "data" / "highres" / "landscape_2k.png",
+]
+
+STANDARD_IMAGES = [
+    ROOT / "tests" / "data" / "standard" / "kodim01.png",
+    ROOT / "tests" / "data" / "standard" / "kodim03.png",
+    ROOT / "tests" / "data" / "standard" / "kodim05.png",
+    ROOT / "tests" / "data" / "standard" / "kodim23.png",
+    ROOT / "tests" / "data" / "standard" / "test_synthetic_ui.png",
 ]
 
 
 def compute_psnr(a: np.ndarray, b: np.ndarray) -> float:
-    diff = a.astype(np.float64) - b.astype(np.float64)
-    mse = float(np.mean(diff * diff))
+    sse = 0.0
+    for y in range(0, a.shape[0], 512):
+        diff = a[y : y + 512].astype(np.float64) - b[y : y + 512].astype(np.float64)
+        sse += float(np.sum(diff * diff))
+    mse = sse / float(a.size)
     if mse == 0.0:
         return 99.99
     return 10.0 * math.log10((255.0 * 255.0) / mse)
 
 
 def compute_y_psnr(a: np.ndarray, b: np.ndarray) -> float:
-    y1 = 0.299 * a[:, :, 0] + 0.587 * a[:, :, 1] + 0.114 * a[:, :, 2]
-    y2 = 0.299 * b[:, :, 0] + 0.587 * b[:, :, 1] + 0.114 * b[:, :, 2]
-    diff = y1 - y2
-    mse = float(np.mean(diff * diff))
+    sse = 0.0
+    for y in range(0, a.shape[0], 512):
+        sa = a[y : y + 512]
+        sb = b[y : y + 512]
+        y1 = 0.299 * sa[:, :, 0] + 0.587 * sa[:, :, 1] + 0.114 * sa[:, :, 2]
+        y2 = 0.299 * sb[:, :, 0] + 0.587 * sb[:, :, 1] + 0.114 * sb[:, :, 2]
+        diff = y1 - y2
+        sse += float(np.sum(diff * diff))
+    mse = sse / float(a.shape[0] * a.shape[1])
     if mse == 0.0:
         return 99.99
     return 10.0 * math.log10((255.0 * 255.0) / mse)
 
 
 def compute_y_ssim(a: np.ndarray, b: np.ndarray) -> float:
-    y1 = 0.299 * a[:, :, 0] + 0.587 * a[:, :, 1] + 0.114 * a[:, :, 2]
-    y2 = 0.299 * b[:, :, 0] + 0.587 * b[:, :, 1] + 0.114 * b[:, :, 2]
-    h = (y1.shape[0] // 8) * 8
-    w = (y1.shape[1] // 8) * 8
-    y1 = y1[:h, :w].reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
-    y2 = y2[:h, :w].reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
-    m1 = y1.mean(axis=1)
-    m2 = y2.mean(axis=1)
-    v1 = y1.var(axis=1, ddof=1)
-    v2 = y2.var(axis=1, ddof=1)
-    cov = ((y1 - m1[:, None]) * (y2 - m2[:, None])).sum(axis=1) / 63.0
+    h = (a.shape[0] // 8) * 8
+    w = (a.shape[1] // 8) * 8
     c1, c2 = (0.01 * 255.0) ** 2, (0.03 * 255.0) ** 2
-    s = ((2.0 * m1 * m2 + c1) * (2.0 * cov + c2)) / ((m1**2 + m2**2 + c1) * (v1 + v2 + c2))
-    return float(s.mean())
+    ssim_sum = 0.0
+    total_blocks = 0
+    for y in range(0, h, 512):
+        y_end = min(h, y + 512)
+        sh = y_end - y
+        sa = a[y:y_end, :w]
+        sb = b[y:y_end, :w]
+        y1 = (0.299 * sa[:, :, 0] + 0.587 * sa[:, :, 1] + 0.114 * sa[:, :, 2])
+        y2 = (0.299 * sb[:, :, 0] + 0.587 * sb[:, :, 1] + 0.114 * sb[:, :, 2])
+        y1 = y1.reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
+        y2 = y2.reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
+        m1 = y1.mean(axis=1)
+        m2 = y2.mean(axis=1)
+        v1 = y1.var(axis=1, ddof=1)
+        v2 = y2.var(axis=1, ddof=1)
+        cov = ((y1 - m1[:, None]) * (y2 - m2[:, None])).sum(axis=1) / 63.0
+        s = ((2.0 * m1 * m2 + c1) * (2.0 * cov + c2)) / ((m1**2 + m2**2 + c1) * (v1 + v2 + c2))
+        ssim_sum += float(s.sum())
+        total_blocks += s.shape[0]
+    return ssim_sum / max(1, total_blocks)
 
 
 def ssim_to_db(ssim: float) -> float:
@@ -182,15 +208,19 @@ def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], s
     return points
 
 
-def bench_jxl_curve(path: Path, orig: np.ndarray, distances: List[float], effort: int) -> List[Dict]:
+def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], effort: int) -> List[Dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     with tempfile.TemporaryDirectory() as tmp:
+        # Feed exact decoded RGB pixels via PPM so JPEG inputs do not trigger
+        # cjxl lossless-JPEG transcode mode and RGBA inputs match 3-channel RGB.
+        in_ppm = os.path.join(tmp, "input.ppm")
+        img.save(in_ppm, format="PPM")
         for d in distances:
             out_jxl = os.path.join(tmp, f"d{d}.jxl")
             out_ppm = os.path.join(tmp, f"d{d}.ppm")
             t0 = time.perf_counter()
-            subprocess.run(["cjxl", str(path), out_jxl, "-d", str(d), "-e", str(effort)],
+            subprocess.run(["cjxl", in_ppm, out_jxl, "-d", str(d), "-e", str(effort)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             enc_ms = (time.perf_counter() - t0) * 1000.0
             sz = os.path.getsize(out_jxl)
@@ -198,7 +228,10 @@ def bench_jxl_curve(path: Path, orig: np.ndarray, distances: List[float], effort
             subprocess.run(["djxl", out_jxl, out_ppm],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             dec_ms = (time.perf_counter() - t0) * 1000.0
-            rec = np.asarray(Image.open(out_ppm).convert("RGB"))
+            with Image.open(out_ppm) as dec_img:
+                rec = np.asarray(dec_img.convert("RGB"))
+            os.remove(out_ppm)
+            os.remove(out_jxl)
             points.append({
                 "param": f"d={d}",
                 "bytes": sz,
@@ -209,6 +242,7 @@ def bench_jxl_curve(path: Path, orig: np.ndarray, distances: List[float], effort
                 "enc_ms": enc_ms,
                 "dec_ms": dec_ms,
             })
+            del rec
     return points
 
 
@@ -220,13 +254,15 @@ def fmt_bd(val: Optional[float], unit: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fair BD-Rate benchmark for Oxadel vs JPEG and JPEG XL")
-    parser.add_argument("images", nargs="*", help="Image paths (defaults to Kodak + synthetic UI fixtures)")
-    parser.add_argument("--threads", type=int, default=1, help="Oxadel threads (default: 1 for fair single-core comparison)")
+    parser.add_argument("images", nargs="*", help="Image paths (defaults to tests/data/highres/)")
+    parser.add_argument("--standard", action="store_true", help="Benchmark legacy lower-res tests/data/standard/ fixtures")
+    parser.add_argument("--threads", type=int, default=0, help="Oxadel threads (default: 0 = auto)")
     parser.add_argument("--no-jxl", action="store_true", help="Skip JPEG XL even if cjxl/djxl are installed")
     parser.add_argument("--jxl-effort", type=int, default=7, help="cjxl effort (default: 7)")
     args = parser.parse_args()
 
-    image_paths = [Path(p) for p in args.images] if args.images else [p for p in DEFAULT_IMAGES if p.exists()]
+    default_list = STANDARD_IMAGES if args.standard else HIGHRES_IMAGES
+    image_paths = [Path(p) for p in args.images] if args.images else [p for p in default_list if p.exists()]
     if not image_paths:
         print("No input images found.", file=sys.stderr)
         return 1
@@ -240,7 +276,7 @@ def main() -> int:
 
     print("=" * 102)
     print(f"OXADEL FAIR BD-RATE BENCHMARK (threads={args.threads}; negative BD-Rate = Oxadel smaller)")
-    print("Note: Oxadel & JPEG timings are in-process; JXL timings include cjxl/djxl CLI process overhead.")
+    print("Note: Oxadel & JPEG timings are in-process; JXL timings include cjxl/djxl CLI + PPM I/O overhead.")
     print("=" * 102)
 
     for path in image_paths:
@@ -249,7 +285,7 @@ def main() -> int:
         ox_pts = bench_oxadel_curve(img, orig, ox_qs, args.threads)
         j420_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:2:0")
         j444_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:4:4")
-        jxl_pts = bench_jxl_curve(path, orig, jxl_ds, args.jxl_effort) if has_jxl else []
+        jxl_pts = bench_jxl_curve(img, orig, jxl_ds, args.jxl_effort) if has_jxl else []
 
         bdr_j420 = bd_rate([p["bpp"] for p in j420_pts], [p["psnr"] for p in j420_pts],
                            [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
@@ -274,6 +310,8 @@ def main() -> int:
         print(f"  => Oxadel vs JPEG 4:2:0: PSNR BD-Rate {fmt_bd(bdr_j420, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_j, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}")
         if has_jxl:
             print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
+        del orig, img
+        gc.collect()
 
     print("\n" + "=" * 102)
     print("BD-RATE SUMMARY (negative BD-Rate / positive BD-PSNR = Oxadel wins)")
