@@ -11,7 +11,6 @@
 #define OXADEL_CORE_HPP
 
 #include "oxadel.h"
-#include "oxif.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -26,10 +25,7 @@ constexpr uint32_t kMaxLeaves = 1u << 22;
 
 enum FormatType {
     FORMAT_UNKNOWN = 0,
-    FORMAT_OXAD = 1,
-    FORMAT_OXIF = 2,
-    FORMAT_WIM3 = 3,
-    FORMAT_WIM2 = 4
+    FORMAT_OXAD = 1
 };
 
 // Fast Castagnoli CRC-32C table-driven implementation
@@ -118,9 +114,5 @@ Header read_header(const uint8_t* data, size_t size);
 ContainerInfo parse_container(const uint8_t* data, size_t size);
 
 } // namespace oxadel::core
-
-namespace oxif {
-    namespace core = ::oxadel::core;
-}
 
 #endif // OXADEL_CORE_HPP

@@ -37,8 +37,4 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
 
 } // namespace oxadel::anti_rot
 
-namespace oxif {
-    namespace anti_rot = ::oxadel::anti_rot;
-}
-
 #endif // OXADEL_ANTI_ROT_HPP

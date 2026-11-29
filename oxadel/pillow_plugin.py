@@ -9,7 +9,7 @@ from PIL import Image, ImageFile
 from .api import decode, encode
 
 def _accept(prefix: bytes) -> bool:
-    return len(prefix) >= 4 and (prefix[:4] == b"OXAD" or prefix[:4] == b"OXIF")
+    return len(prefix) >= 4 and prefix[:4] == b"OXAD"
 
 class OxadelImageFile(ImageFile.ImageFile):
     format = "OXADEL"
@@ -48,8 +48,5 @@ Image.register_open(OxadelImageFile.format, OxadelImageFile, _accept)
 Image.register_save(OxadelImageFile.format, _save)
 Image.register_extension(OxadelImageFile.format, ".oxd")
 Image.register_extension(OxadelImageFile.format, ".oxadel")
-Image.register_extension(OxadelImageFile.format, ".oxy")
-Image.register_extension(OxadelImageFile.format, ".oxif")
 Image.register_mime(OxadelImageFile.format, "image/oxadel")
 Image.register_mime(OxadelImageFile.format, "image/oxd")
-Image.register_mime(OxadelImageFile.format, "image/oxif")

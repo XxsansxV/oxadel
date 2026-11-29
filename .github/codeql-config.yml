@@ -1,10 +1,9 @@
-name: "WIMF first-party production code"
+name: "Oxadel first-party production code"
 paths:
+  - include
   - src
-  - wimf
+  - oxadel
 paths-ignore:
-  - third_party
   - build
   - dist
   - tests
-  - "wimf/test_*.py"

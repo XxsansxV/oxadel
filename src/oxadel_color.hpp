@@ -50,8 +50,4 @@ void cfl_inverse(const uint8_t* y_plane, const int16_t* residual, int16_t alpha,
 
 } // namespace oxadel::color
 
-namespace oxif {
-    namespace color = ::oxadel::color;
-}
-
 #endif // OXADEL_COLOR_HPP

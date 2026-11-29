@@ -1,6 +1,6 @@
 """
 Oxadel (The Citadel of Pixels) Python API
-Supports extensions: .oxd, .oxadel, and legacy .oxy, .oxif
+Supports extensions: .oxd and .oxadel
 """
 
 import ctypes
@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional, Union
 
 # Try loading native liboxadel
 _lib = None
-_lib_names = ["liboxadel.so", "liboxadel.dylib", "oxadel.dll", "liboxif.so"]
+_lib_names = ["liboxadel.so", "liboxadel.dylib", "oxadel.dll"]
 _root_dir = Path(__file__).resolve().parent.parent
 _pkg_dir = Path(__file__).resolve().parent
 _lib_paths = []
@@ -307,110 +307,47 @@ def save(fp: Union[str, Path], image: Any, **kwargs):
 
 def inspect(data: bytes) -> Dict[str, Any]:
     """Parse container headers and metadata without full decompression."""
-    if len(data) < 20:
-        raise ValueError("Header too small")
+    if len(data) < 64:
+        raise ValueError("Oxadel header too small")
     magic = data[:4]
     import struct
 
-    if magic in (b"OXAD", b"OXIF"):
-        if len(data) < 64:
-            raise ValueError("Oxadel header too small")
-        version = data[4]
-        profile = data[5]
-        color_space = data[6]
-        depth = data[7]
-        channels = data[8]
-        flags = data[9]
-        width, height = struct.unpack_from("<II", data, 10)
-        max_tile = struct.unpack_from("<H", data, 18)[0]
-        quality = data[20]
-        leaf_count, meta_len, tree_len, shared_len = struct.unpack_from("<IIII", data, 21)
-        payload_len = struct.unpack_from("<Q", data, 37)[0]
+    if magic != b"OXAD":
+        raise ValueError(f"Not an Oxadel container (magic: {magic!r})")
 
-        cs_names = {0: "auto", 1: "gray", 2: "rgb", 3: "ycocg_r", 4: "ycbcr_444", 5: "ycbcr_420"}
+    version = data[4]
+    profile = data[5]
+    color_space = data[6]
+    depth = data[7]
+    channels = data[8]
+    flags = data[9]
+    width, height = struct.unpack_from("<II", data, 10)
+    max_tile = struct.unpack_from("<H", data, 18)[0]
+    quality = data[20]
+    leaf_count, meta_len, tree_len, shared_len = struct.unpack_from("<IIII", data, 21)
+    payload_len = struct.unpack_from("<Q", data, 37)[0]
 
-        return {
-            "magic": magic.decode("ascii", errors="replace"),
-            "version": version,
-            "profile": "Resilient (Anti-Rot)" if profile == 2 else "Standard",
-            "width": width,
-            "height": height,
-            "dimensions": f"{width}x{height}",
-            "channels": channels,
-            "depth": depth,
-            "bit_depth": depth,
-            "color_space": cs_names.get(color_space, f"unknown({color_space})"),
-            "lossless": bool(flags & 1),
-            "deblock": bool(flags & 2),
-            "anti_rot": bool(flags & 8),
-            "quality": quality,
-            "max_tile": max_tile,
-            "leaf_count": leaf_count,
-            "metadata_len": meta_len,
-            "payload_len": payload_len,
-            "payload_bytes": payload_len,
-            "file_size": len(data),
-        }
-    elif magic == b"WIM3":
-        if len(data) < 32:
-            raise ValueError("WIM3 header too small")
-        depth = 8 if data[6] == 0 else 16
-        channels = data[7]
-        width, height = struct.unpack_from("<II", data, 8)
-        max_tile = struct.unpack_from("<H", data, 16)[0]
-        quality = data[18]
-        lossless = bool(data[19])
-        return {
-            "magic": "WIM3",
-            "version": 3,
-            "profile": "WIM3",
-            "width": width,
-            "height": height,
-            "dimensions": f"{width}x{height}",
-            "channels": channels,
-            "depth": depth,
-            "bit_depth": depth,
-            "color_space": "ycocg_r" if lossless else "wavelet",
-            "lossless": lossless,
-            "deblock": False,
-            "anti_rot": False,
-            "quality": quality,
-            "max_tile": max_tile,
-            "leaf_count": 0,
-            "metadata_len": 0,
-            "payload_len": len(data) - 32,
-            "payload_bytes": len(data) - 32,
-            "file_size": len(data),
-        }
-    elif magic == b"WIM2":
-        if len(data) < 24:
-            raise ValueError("WIM2 header too small")
-        width, height = struct.unpack_from("<II", data, 4)
-        channels = data[12]
-        return {
-            "magic": "WIM2",
-            "version": 2,
-            "profile": "WIM2",
-            "width": width,
-            "height": height,
-            "dimensions": f"{width}x{height}",
-            "channels": channels,
-            "depth": 8,
-            "bit_depth": 8,
-            "color_space": "wim2",
-            "lossless": True,
-            "deblock": False,
-            "anti_rot": False,
-            "quality": 100,
-            "max_tile": 256,
-            "leaf_count": 0,
-            "metadata_len": 0,
-            "payload_len": len(data) - 24,
-            "payload_bytes": len(data) - 24,
-            "file_size": len(data),
-        }
-    else:
-        raise ValueError(f"Not an Oxadel / OXIF container (magic: {magic})")
+    cs_names = {0: "auto", 1: "gray", 2: "rgb", 3: "ycocg_r", 4: "ycbcr_444", 5: "ycbcr_420"}
 
-# Backward compatibility alias
-OXIFImage = OxadelImage
+    return {
+        "magic": "OXAD",
+        "version": version,
+        "profile": "Resilient (Anti-Rot)" if profile == 2 else "Standard",
+        "width": width,
+        "height": height,
+        "dimensions": f"{width}x{height}",
+        "channels": channels,
+        "depth": depth,
+        "bit_depth": depth,
+        "color_space": cs_names.get(color_space, f"unknown({color_space})"),
+        "lossless": bool(flags & 1),
+        "deblock": bool(flags & 2),
+        "anti_rot": bool(flags & 8),
+        "quality": quality,
+        "max_tile": max_tile,
+        "leaf_count": leaf_count,
+        "metadata_len": meta_len,
+        "payload_len": payload_len,
+        "payload_bytes": payload_len,
+        "file_size": len(data),
+    }

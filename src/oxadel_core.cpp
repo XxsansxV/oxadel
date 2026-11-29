@@ -291,12 +291,8 @@ Header read_header(const uint8_t* data, size_t size) {
         throw std::runtime_error("Oxadel header truncated");
     }
 
-    // Accept Oxadel (OXAD) and legacy OXIF containers
-    const bool is_oxad = (std::memcmp(data, "OXAD", 4) == 0);
-    const bool is_oxif = (std::memcmp(data, "OXIF", 4) == 0);
-
-    if (!is_oxad && !is_oxif) {
-        throw std::runtime_error("not a valid Oxadel / OXIF container");
+    if (std::memcmp(data, "OXAD", 4) != 0) {
+        throw std::runtime_error("not a valid Oxadel container");
     }
 
     // Verify header CRC-32C
@@ -451,9 +447,6 @@ bool walk_quadtree(const uint8_t* tree, size_t tree_len, size_t& pos,
 FormatType detect_format(const uint8_t* data, size_t size) {
     if (!data || size < 4) return FORMAT_UNKNOWN;
     if (std::memcmp(data, "OXAD", 4) == 0) return FORMAT_OXAD;
-    if (std::memcmp(data, "OXIF", 4) == 0) return FORMAT_OXIF;
-    if (std::memcmp(data, "WIM3", 4) == 0) return FORMAT_WIM3;
-    if (std::memcmp(data, "WIM2", 4) == 0) return FORMAT_WIM2;
     return FORMAT_UNKNOWN;
 }
 

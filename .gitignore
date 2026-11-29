@@ -3,12 +3,10 @@ __pycache__/
 *.py[cod]
 dist/
 build/
-codec-report*/
+build-*/
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-*.wimf
-*.awif
-*.wif
-test_depth_alpha.wimf
-procedural.wif
+*.oxd
+*.oxadel

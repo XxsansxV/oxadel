@@ -1,19 +1,19 @@
 [build-system]
-requires = ["setuptools>=77.0", "pybind11>=2.10", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "wimf"
-version = "3.0.0"
+name = "oxadel"
+version = "1.0.0"
 authors = [
-  { name="BenchWare", email="ivanm12453@gmail.com" },
+  { name = "Oxadel Contributors" },
 ]
-description = "WIM2 hybrid image codec with a Python frontend and portable C++ core"
+description = "Oxadel — zero-dependency C++17 / C ABI hybrid image codec"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.10"
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
@@ -30,80 +30,36 @@ classifiers = [
 dependencies = [
     "numpy",
     "pillow",
-    "zstandard>=0.22",
 ]
 
 [project.scripts]
 oxadel = "oxadel.commands:main"
-wimf = "wimf.commands:main"
-wimf-studio = "wimf.studio_cli:main"
-wimf-convert = "wimf.cli:main"
-wimf-view = "wimf.studio_cli:main"
-wimf-meta = "wimf.meta_tool:main"
-wimf-cat = "wimf.cat:main"
 
 [project.urls]
-"Homepage" = "https://github.com/benchware/WorstImageFormat"
 "Documentation" = "https://github.com/benchware/WorstImageFormat/tree/main/docs"
-"Issues" = "https://github.com/benchware/WorstImageFormat/issues"
 "Changelog" = "https://github.com/benchware/WorstImageFormat/blob/main/CHANGELOG.md"
-"Source" = "https://github.com/benchware/WorstImageFormat"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["wimf*", "oxadel*", "oxif*"]
+include = ["oxadel*"]
 
-# ── pytest ────────────────────────────────────────────────────────────[...]
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["wimf", "tests/oxadel"]
+testpaths = ["tests/oxadel"]
 
-# ── ruff ──────────────────────────────────────────────────────────────[...]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-select = [
-    "E",    # pycodestyle errors
-    "W",    # pycodestyle warnings
-    "F",    # pyflakes (undefined names, unused imports, etc.)
-    "I",    # isort
-    "UP",   # pyupgrade
-    "B",    # flake8-bugbear
-]
-ignore = [
-    "E501",  # line-too-long – formatter handles this
-    "E701",  # multiple statements on one line (colon) – deliberate codebase style
-    "E702",  # multiple statements on one line (semicolon) – deliberate codebase style
-    "E741",  # ambiguous variable names (l, O, I) – used in codec math intentionally
-    "F841",  # local var assigned but never used – some intentional sentinel vars in codec
-    "B007",  # loop variable not used in loop body – intentional in some unpack loops
-    "UP007", # use X | Y for type unions – pre-3.10 compat needed
-]
-
-[tool.ruff.lint.per-file-ignores]
-# Tests can use unused imports for fixtures and structure
-"wimf/test_core.py" = ["F401"]
-"wimf/test_studio.py" = ["F401"]
-# viewer and cat have necessary bare excepts for UI/import resilience
-"wimf/viewer.py" = ["E722"]
-"wimf/cat.py" = ["E722"]
+select = ["E", "W", "F", "I", "UP", "B"]
+ignore = ["E501", "E701", "E702", "E741", "F841", "B007", "UP007"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["wimf"]
+known-first-party = ["oxadel"]
 
-# ── mypy ──────────────────────────────────────────────────────────────[...]
 [tool.mypy]
 python_version = "3.10"
 ignore_missing_imports = true
 no_strict_optional = true
 warn_unused_ignores = false
-
-# ── cibuildwheel ──────────────────────────────────────────────────────[...]
-[tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
-skip = "*-musllinux*"
-test-command = "python {project}/tests/wheel_smoke.py"
-manylinux-x86_64-image = "manylinux_2_28"
-manylinux-aarch64-image = "manylinux_2_28"

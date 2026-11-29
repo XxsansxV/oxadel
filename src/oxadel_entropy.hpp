@@ -85,8 +85,4 @@ bool decode_wavelet_planes(
 
 } // namespace oxadel::entropy
 
-namespace oxif {
-    namespace entropy = ::oxadel::entropy;
-}
-
 #endif // OXADEL_ENTROPY_HPP

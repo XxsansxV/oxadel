@@ -4,7 +4,7 @@ Official Extensions: .oxd (everyday standard), .oxadel (formal / archival)
 """
 
 from .api import (
-    OxadelImage, decode, encode, inspect, open, save, OXIFImage,
+    OxadelImage, decode, encode, inspect, open, save,
     OXADEL_CODEC_AUTO, OXADEL_CODEC_WAVELET, OXADEL_CODEC_PALETTE,
     OXADEL_CODEC_PREDICTIVE, OXADEL_CODEC_INTRA_DCT, OXADEL_CODEC_RAW,
     OXADEL_COLOR_AUTO, OXADEL_COLOR_GRAY, OXADEL_COLOR_RGB,
@@ -21,7 +21,6 @@ except ImportError:
 
 __all__ = [
     "OxadelImage",
-    "OXIFImage",
     "encode",
     "decode",
     "open",

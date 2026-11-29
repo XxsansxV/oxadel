@@ -82,8 +82,4 @@ void apply_wavelet_cfl_inverse(const float* y_deq, const std::vector<SubbandRect
 
 } // namespace oxadel::wavelet
 
-namespace oxif {
-    namespace wavelet = ::oxadel::wavelet;
-}
-
 #endif // OXADEL_WAVELET_HPP

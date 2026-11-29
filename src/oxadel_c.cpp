@@ -3,7 +3,6 @@
  */
 
 #include "oxadel.h"
-#include "oxif.h"
 #include "oxadel_anti_rot.hpp"
 #include "oxadel_color.hpp"
 #include "oxadel_core.hpp"
@@ -1746,52 +1745,6 @@ oxadel_status oxadel_decode(const uint8_t* data,
     }
 
     return status;
-}
-
-// ============================================================================
-// Backward Compatibility Shims for OXIF -> Oxadel
-// ============================================================================
-
-void oxif_encode_options_init(oxif_encode_options* options) {
-    oxadel_encode_options_init(reinterpret_cast<oxadel_encode_options*>(options));
-}
-
-void oxif_decode_options_init(oxif_decode_options* options) {
-    oxadel_decode_options_init(reinterpret_cast<oxadel_decode_options*>(options));
-}
-
-oxif_status oxif_encode(const oxif_image_view* image,
-                        const oxif_encode_options* options,
-                        uint8_t** out_data,
-                        size_t* out_size) {
-    return oxadel_encode(reinterpret_cast<const oxadel_image_view*>(image),
-                         reinterpret_cast<const oxadel_encode_options*>(options),
-                         out_data, out_size);
-}
-
-oxif_status oxif_decode(const uint8_t* data,
-                        size_t size,
-                        const oxif_decode_options* options,
-                        oxif_decoded_image* out_image) {
-    return oxadel_decode(data, size,
-                         reinterpret_cast<const oxadel_decode_options*>(options),
-                         reinterpret_cast<oxadel_decoded_image*>(out_image));
-}
-
-void oxif_free_buffer(uint8_t* buffer) {
-    oxadel_free_buffer(buffer);
-}
-
-void oxif_free_image(oxif_decoded_image* image) {
-    oxadel_free_image(reinterpret_cast<oxadel_decoded_image*>(image));
-}
-
-const char* oxif_version_string(void) {
-    return oxadel_version_string();
-}
-
-uint32_t oxif_version_number(void) {
-    return oxadel_version_number();
 }
 
 } // extern "C"
