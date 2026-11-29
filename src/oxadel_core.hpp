@@ -110,7 +110,7 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
 
 // Edge-Preserving Loop Filter (EPF) for suppressing wavelet ringing while preserving sharp edges
 void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
-                      const std::vector<LeafRecord>& leaves, uint8_t quality);
+                      const std::vector<LeafRecord>& leaves, uint8_t quality, uint32_t threads = 1);
 
 std::vector<uint8_t> write_header(const Header& h);
 Header read_header(const uint8_t* data, size_t size);

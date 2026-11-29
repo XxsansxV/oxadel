@@ -178,7 +178,7 @@ class OxadelImage:
         return save(fp, self, **kwargs)
 
 
-def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int = 256,
+def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int = 0,
            anti_rot: bool = False, threads: int = 0, metadata: Optional[str] = None,
            target_bytes: Optional[int] = None, tile_codec: int = 0, color_space: int = 0,
            min_tile: Optional[int] = None) -> bytes:
@@ -218,7 +218,7 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     _lib.oxadel_encode_options_init(ctypes.byref(opt))
     opt.quality = max(1, min(100, int(quality)))
     opt.lossless = 1 if lossless else 0
-    opt.max_tile = max(64, min(1024, int(max_tile)))
+    opt.max_tile = 0 if int(max_tile) == 0 else max(64, min(1024, int(max_tile)))
     if min_tile is not None:
         opt.min_tile = max(16, min(1024, int(min_tile)))
     opt.threads = int(threads)

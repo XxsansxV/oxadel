@@ -35,7 +35,7 @@ class OxadelImageFile(ImageFile.ImageFile):
 def _save(im: Image.Image, fp, filename):
     quality = im.encoderinfo.get("quality", 80)
     lossless = im.encoderinfo.get("lossless", False)
-    max_tile = im.encoderinfo.get("max_tile", 256)
+    max_tile = im.encoderinfo.get("max_tile", 0)
     anti_rot = im.encoderinfo.get("anti_rot", False)
     threads = im.encoderinfo.get("threads", 0)
 

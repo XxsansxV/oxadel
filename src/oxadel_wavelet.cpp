@@ -770,27 +770,32 @@ float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma,
     const double base_step = 1.35 + 56.0 * std::pow(t, 1.85);
 
     if (b.orientation == 0) {
-        // LL band: protect smooth gradients against banding while keeping step >= 1.0
-        const double mult = is_chroma ? (is_subsampled ? 0.58 : 0.72) : 0.48;
+        // LL band: protect smooth luma gradients against banding while keeping chroma balanced
+        const double mult = is_chroma ? (is_subsampled ? 0.66 : 0.80) : 0.48;
         return static_cast<float>(std::max(1.0, base_step * mult));
     }
 
     // Perceptual HVS Contrast Sensitivity Function (CSF) subband weighting:
     // Coarser levels (L3..L5) govern 8x8+ structural contrast (<6.25% of coefficients);
-    // L1 HL/LH stays balanced for fine textures (bricks/foliage) while HH1 is coarser.
+    // L1 HL/LH stays sharp to preserve 8x8 local texture variance (SSIM) on high-res photos.
     const double high_q_blend = (quality > 75) ? std::min(1.0, (quality - 75.0) / 23.0) : 0.0;
-    static constexpr double kLevelCsf[6] = {1.00, 1.12, 0.94, 0.80, 0.72, 0.68};
+    static constexpr double kLevelCsf[6] = {1.00, 1.04, 0.92, 0.80, 0.72, 0.68};
     const int lv = std::clamp<int>(b.level, 1, 5);
     const double csf_scale = 1.0 + (kLevelCsf[lv] - 1.0) * (1.0 - high_q_blend);
     const double orient_mult = (b.orientation == 3)
-        ? (1.0 + (b.level == 1 ? 0.34 : 0.16) * (1.0 - high_q_blend))
+        ? (1.0 + (b.level == 1 ? 0.24 : 0.14) * (1.0 - high_q_blend))
         : 1.0;
     double mult = csf_scale * orient_mult;
 
     if (is_chroma) {
-        // Balanced luma/chroma allocation: improves perceptual Y-SSIM while preserving RGB PSNR
-        const double chroma_sub_mult = 1.12 - 0.12 * high_q_blend;
-        mult *= is_subsampled ? chroma_sub_mult : 1.32;
+        // Frequency-weighted chromatic CSF (balanced luma priority):
+        // High-frequency chroma carries minimal perceptual sensitivity; shifting those bits
+        // to luma improves Y-PSNR / Y-SSIM while keeping RGB PSNR strong at high quality.
+        static constexpr double kChromaLevelMult[6] = {1.00, 1.48, 1.30, 1.18, 1.12, 1.08};
+        const double chroma_hi_fade = (quality > 80) ? std::min(1.0, (quality - 80.0) / 18.0) : 0.0;
+        const double base_cm = kChromaLevelMult[lv] * (is_subsampled ? 1.0 : 1.15);
+        const double cm = 1.0 + (base_cm - 1.0) * (1.0 - 0.65 * chroma_hi_fade);
+        mult *= cm;
     }
 
     return static_cast<float>(std::max(1.35, base_step * mult));
@@ -1155,7 +1160,7 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
         uint32_t mw = 0, mh = 0;
         if (use_masking && b.level == 1) {
             if (!l1_mask_built) {
-                build_causal_mask_map(deq_buf, bands, 2, quality, 0.10f, 0.18f, l1_mask, l1_mw, l1_mh);
+                build_causal_mask_map(deq_buf, bands, 2, quality, 0.10f, 0.08f, l1_mask, l1_mw, l1_mh);
                 l1_mask_built = true;
             }
             if (!l1_mask.empty()) {
@@ -1165,12 +1170,12 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
             }
         }
 
-        // Level-aware RDOQ Lagrangian weight (gentle on structural L3..5, stronger on sparse L1/HH1)
-        float band_lam = is_chroma ? 0.060f : 0.050f;
+        // Level-aware RDOQ Lagrangian weight (gentle on structural L3..5, stronger on chroma/HH1)
+        float band_lam = is_chroma ? ((b.level == 1) ? 0.074f : 0.064f) : 0.050f;
         if (!is_chroma) {
             if (b.level >= 3) band_lam = 0.030f;
-            else if (b.level == 2) band_lam = 0.048f;
-            else band_lam = (b.orientation == 3) ? 0.075f : 0.062f;
+            else if (b.level == 2) band_lam = 0.045f;
+            else band_lam = (b.orientation == 3) ? 0.064f : 0.052f;
         }
 
         const SubbandRect* parent = find_parent_band_rdoq(bands, b);
@@ -1197,7 +1202,7 @@ void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,
         uint32_t mw = 0, mh = 0;
         if (use_masking && b.level == 1) {
             if (!l1_mask_built) {
-                build_causal_mask_map(out_coefficients, bands, 2, quality, 0.10f, 0.18f, l1_mask, l1_mw, l1_mh);
+                build_causal_mask_map(out_coefficients, bands, 2, quality, 0.10f, 0.08f, l1_mask, l1_mw, l1_mh);
                 l1_mask_built = true;
             }
             if (!l1_mask.empty()) {

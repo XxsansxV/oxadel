@@ -84,7 +84,7 @@ typedef struct oxadel_encode_options {
     uint8_t lossless;           /* nonzero requires bit-for-bit exact reconstruction */
     uint8_t color_space;        /* oxadel_color_space enum (0 = auto) */
     uint8_t tile_codec;         /* oxadel_tile_codec enum (0 = auto) */
-    uint16_t max_tile;          /* 64..1024 (default: 256) */
+    uint16_t max_tile;          /* 0 = auto (256 for <8MP, 512 for >=8MP), or 16..4096 */
     uint16_t min_tile;          /* 16..1024 (default: 64, 0 = auto) */
     uint32_t threads;           /* 0 = automatic; multi-core tile parallelism */
     uint8_t anti_rot;           /* 1 = generate Reed-Solomon self-healing parity shards */

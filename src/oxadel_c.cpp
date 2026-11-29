@@ -60,7 +60,7 @@ void oxadel_encode_options_init(oxadel_encode_options* options) {
     options->lossless = 0;
     options->color_space = OXADEL_COLOR_AUTO;
     options->tile_codec = OXADEL_CODEC_AUTO;
-    options->max_tile = 256;
+    options->max_tile = 0; // 0 = auto (256 for <8MP, 512 for >=8MP)
     options->min_tile = 0; // 0 = automatic content-adaptive (photo: max_tile, graphics: 64)
     options->threads = 0; // 0 = automatic multi-core concurrency
     options->anti_rot = 0;
@@ -138,6 +138,11 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
         opt = *options;
     } else {
         oxadel_encode_options_init(&opt);
+    }
+
+    if (opt.max_tile == 0) {
+        const uint64_t total_px = static_cast<uint64_t>(image->width) * image->height;
+        opt.max_tile = (total_px >= 8000000ULL) ? 512 : 256;
     }
 
     if (opt.max_tile < 16 || opt.max_tile > 4096 || opt.quality < 1 || opt.quality > 100) {
@@ -536,11 +541,11 @@ oxadel_status oxadel_encode(const oxadel_image_view* image,
                 const double lambda_rgb = 0.85 * base_step * base_step * 3.0;
 
                 if (color_space == OXADEL_COLOR_YCBCR_420 && (channels == 3 || channels == 4)) {
-                    const uint32_t cw_leaf = (leaf.w + 1) / 2;
-                    const uint32_t ch_leaf = (leaf.h + 1) / 2;
-                    const uint32_t cx0 = leaf.x / 2;
-                    const uint32_t cy0 = leaf.y / 2;
-                    const uint32_t total_cw = (width + 1) / 2;
+                    const uint32_t cx0 = (leaf.x + 1u) / 2u;
+                    const uint32_t cy0 = (leaf.y + 1u) / 2u;
+                    const uint32_t cw_leaf = (leaf.x + leaf.w + 1u) / 2u - cx0;
+                    const uint32_t ch_leaf = (leaf.y + leaf.h + 1u) / 2u - cy0;
+                    const uint32_t total_cw = (width + 1u) / 2u;
                     const size_t y_px = static_cast<size_t>(leaf.w) * leaf.h;
                     const size_t c_px = static_cast<size_t>(cw_leaf) * ch_leaf;
 
@@ -1496,9 +1501,9 @@ oxadel_status oxadel_decode(const uint8_t* data,
             const size_t total_pix = static_cast<size_t>(h.width) * h.height;
             const uint32_t cw = (h.width + 1) / 2;
             const uint32_t ch = (h.height + 1) / 2;
-            std::vector<uint8_t> y_plane(total_pix);
-            std::vector<uint8_t> cb_sub(static_cast<size_t>(cw) * ch);
-            std::vector<uint8_t> cr_sub(static_cast<size_t>(cw) * ch);
+            std::vector<uint8_t> y_plane(total_pix, 0);
+            std::vector<uint8_t> cb_sub(static_cast<size_t>(cw) * ch, 128);
+            std::vector<uint8_t> cr_sub(static_cast<size_t>(cw) * ch, 128);
             std::vector<uint8_t> alpha_plane(h.channels == 4 ? total_pix : 0);
 
             auto decode_leaf_ycbcr = [&](size_t i) {
@@ -1506,12 +1511,13 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 const auto& pl = leaf_payloads[i];
 
                 if (leaf.codec == OXADEL_CODEC_WAVELET) {
-                    const uint32_t cw_leaf = (leaf.w + 1) / 2;
-                    const uint32_t ch_leaf = (leaf.h + 1) / 2;
-                    const uint32_t cx0 = leaf.x / 2;
-                    const uint32_t cy0 = leaf.y / 2;
+                    const uint32_t cx0 = (leaf.x + 1u) / 2u;
+                    const uint32_t cy0 = (leaf.y + 1u) / 2u;
+                    const uint32_t cw_leaf = (leaf.x + leaf.w + 1u) / 2u - cx0;
+                    const uint32_t ch_leaf = (leaf.y + leaf.h + 1u) / 2u - cy0;
                     const uint32_t total_cw = cw;
-                    if (cx0 > total_cw || cw_leaf > total_cw - cx0 ||
+                    if (cw_leaf == 0 || ch_leaf == 0 ||
+                        cx0 > total_cw || cw_leaf > total_cw - cx0 ||
                         cy0 > ch || ch_leaf > ch - cy0) {
                         throw std::runtime_error("YCbCr 4:2:0 leaf chroma bounds overflow");
                     }
@@ -1713,7 +1719,7 @@ oxadel_status oxadel_decode(const uint8_t* data,
                 }
             }
             if (any_wavelet && h.quality < 78) {
-                oxadel::core::apply_epf_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality);
+                oxadel::core::apply_epf_filter(pixel_buf, h.width, h.height, h.channels, info.leaves, h.quality, num_threads);
             }
         }
 

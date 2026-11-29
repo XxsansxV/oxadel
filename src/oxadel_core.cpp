@@ -8,10 +8,14 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define OXADEL_NEON 1
+#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define OXADEL_SSE2 1
 #endif
 
 namespace oxadel::core {
@@ -543,170 +547,322 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
     }
 }
 
+namespace {
+
+inline void epf_filter_span(uint8_t* dst_row,
+                            const uint8_t* up_row,
+                            const uint8_t* mid_row,
+                            const uint8_t* next_row,
+                            uint32_t x_start, uint32_t x_end,
+                            uint8_t channels, uint8_t active_ch,
+                            int32_t sigma, int32_t center_w,
+                            const uint32_t* rcp_lut) {
+    uint32_t x = x_start;
+#if defined(OXADEL_NEON)
+    if (channels == 3) {
+        const int16x8_t v_sigma = vdupq_n_s16(static_cast<int16_t>(sigma));
+        const int16x8_t v_cw = vdupq_n_s16(static_cast<int16_t>(center_w));
+        const int16x8_t v_zero = vdupq_n_s16(0);
+        const float32x4_t v_one = vdupq_n_f32(1.0f);
+
+        auto edge_diff_rgb_neon = [](const uint8x8x3_t& pn, const uint8x8x3_t& pc) -> int16x8_t {
+            const uint16x8_t dr = vabdl_u8(pn.val[0], pc.val[0]);
+            const uint16x8_t dg = vabdl_u8(pn.val[1], pc.val[1]);
+            const uint16x8_t db = vabdl_u8(pn.val[2], pc.val[2]);
+            const uint16x8_t sum = vaddq_u16(vaddq_u16(dr, db), vshlq_n_u16(dg, 1));
+            return vreinterpretq_s16_u16(vshrq_n_u16(sum, 2));
+        };
+
+        for (; x + 8 <= x_end; x += 8) {
+            const size_t off = static_cast<size_t>(x) * 3;
+            const uint8x8x3_t pc = vld3_u8(mid_row + off);
+            const uint8x8x3_t pl = vld3_u8(mid_row + off - 3);
+            const uint8x8x3_t pr = vld3_u8(mid_row + off + 3);
+            const uint8x8x3_t pu = vld3_u8(up_row + off);
+            const uint8x8x3_t pd = vld3_u8(next_row + off);
+
+            const int16x8_t wl = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pl, pc)), v_zero);
+            const int16x8_t wr = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pr, pc)), v_zero);
+            const int16x8_t wu = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pu, pc)), v_zero);
+            const int16x8_t wd = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pd, pc)), v_zero);
+
+            const int16x8_t wsum_v = vaddq_s16(v_cw, vaddq_s16(vaddq_s16(wl, wr), vaddq_s16(wu, wd)));
+            const float32x4_t inv_lo = vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_low_s16(wsum_v))));
+            const float32x4_t inv_hi = vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_high_s16(wsum_v))));
+
+            uint8x8x3_t out;
+            for (int c = 0; c < 3; ++c) {
+                const int16x8_t cc = vreinterpretq_s16_u16(vmovl_u8(pc.val[c]));
+                const int16x8_t cl = vreinterpretq_s16_u16(vmovl_u8(pl.val[c]));
+                const int16x8_t cr = vreinterpretq_s16_u16(vmovl_u8(pr.val[c]));
+                const int16x8_t cu = vreinterpretq_s16_u16(vmovl_u8(pu.val[c]));
+                const int16x8_t cd = vreinterpretq_s16_u16(vmovl_u8(pd.val[c]));
+
+                int32x4_t acc_lo = vmlal_s16(vmlal_s16(vmull_s16(vget_low_s16(v_cw), vget_low_s16(cc)),
+                                                       vget_low_s16(wl), vget_low_s16(cl)),
+                                             vget_low_s16(wr), vget_low_s16(cr));
+                acc_lo = vmlal_s16(vmlal_s16(acc_lo, vget_low_s16(wu), vget_low_s16(cu)),
+                                   vget_low_s16(wd), vget_low_s16(cd));
+
+                int32x4_t acc_hi = vmlal_s16(vmlal_s16(vmull_s16(vget_high_s16(v_cw), vget_high_s16(cc)),
+                                                       vget_high_s16(wl), vget_high_s16(cl)),
+                                             vget_high_s16(wr), vget_high_s16(cr));
+                acc_hi = vmlal_s16(vmlal_s16(acc_hi, vget_high_s16(wu), vget_high_s16(cu)),
+                                   vget_high_s16(wd), vget_high_s16(cd));
+
+                const int32x4_t res_lo = vcvtnq_s32_f32(vmulq_f32(vcvtq_f32_s32(acc_lo), inv_lo));
+                const int32x4_t res_hi = vcvtnq_s32_f32(vmulq_f32(vcvtq_f32_s32(acc_hi), inv_hi));
+                const int16x8_t res16 = vcombine_s16(vqmovn_s32(res_lo), vqmovn_s32(res_hi));
+                out.val[c] = vqmovun_s16(res16);
+            }
+            vst3_u8(dst_row + off, out);
+        }
+    }
+#elif defined(OXADEL_SSE2)
+    if (channels == 3) {
+        const __m128i v_sigma = _mm_set1_epi16(static_cast<int16_t>(sigma));
+        const __m128i v_cw = _mm_set1_epi16(static_cast<int16_t>(center_w));
+        const __m128i v_zero = _mm_setzero_si128();
+        const __m128 v_one = _mm_set1_ps(1.0f);
+
+        auto abs_diff_s16 = [](__m128i a, __m128i b) -> __m128i {
+            return _mm_sub_epi16(_mm_max_epi16(a, b), _mm_min_epi16(a, b));
+        };
+        auto edge_weight = [&](__m128i nr, __m128i ng, __m128i nb,
+                               __m128i cr, __m128i cg, __m128i cb) -> __m128i {
+            const __m128i dr = abs_diff_s16(nr, cr);
+            const __m128i dg = abs_diff_s16(ng, cg);
+            const __m128i db = abs_diff_s16(nb, cb);
+            const __m128i sum = _mm_add_epi16(_mm_add_epi16(dr, db), _mm_slli_epi16(dg, 1));
+            const __m128i d = _mm_srai_epi16(sum, 2);
+            return _mm_max_epi16(_mm_sub_epi16(v_sigma, d), v_zero);
+        };
+
+        alignas(16) int16_t mr[10], mg[10], mb[10];
+        alignas(16) int16_t ur[8], ug[8], ub[8];
+        alignas(16) int16_t dr_arr[8], dg_arr[8], db_arr[8];
+        alignas(16) uint8_t out_r[16], out_g[16], out_b[16];
+
+        for (; x + 8 <= x_end; x += 8) {
+            const uint8_t* pm = mid_row + static_cast<size_t>(x - 1) * 3;
+            for (int k = 0; k < 10; ++k) {
+                mr[k] = pm[k * 3 + 0];
+                mg[k] = pm[k * 3 + 1];
+                mb[k] = pm[k * 3 + 2];
+            }
+            const uint8_t* pu_p = up_row + static_cast<size_t>(x) * 3;
+            const uint8_t* pd_p = next_row + static_cast<size_t>(x) * 3;
+            for (int k = 0; k < 8; ++k) {
+                ur[k] = pu_p[k * 3 + 0];
+                ug[k] = pu_p[k * 3 + 1];
+                ub[k] = pu_p[k * 3 + 2];
+                dr_arr[k] = pd_p[k * 3 + 0];
+                dg_arr[k] = pd_p[k * 3 + 1];
+                db_arr[k] = pd_p[k * 3 + 2];
+            }
+
+            const __m128i cr = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mr + 1));
+            const __m128i cg = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mg + 1));
+            const __m128i cb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mb + 1));
+            const __m128i lr = _mm_load_si128(reinterpret_cast<const __m128i*>(mr));
+            const __m128i lg = _mm_load_si128(reinterpret_cast<const __m128i*>(mg));
+            const __m128i lb = _mm_load_si128(reinterpret_cast<const __m128i*>(mb));
+            const __m128i rr = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mr + 2));
+            const __m128i rg = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mg + 2));
+            const __m128i rb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mb + 2));
+            const __m128i vur = _mm_load_si128(reinterpret_cast<const __m128i*>(ur));
+            const __m128i vug = _mm_load_si128(reinterpret_cast<const __m128i*>(ug));
+            const __m128i vub = _mm_load_si128(reinterpret_cast<const __m128i*>(ub));
+            const __m128i vdr = _mm_load_si128(reinterpret_cast<const __m128i*>(dr_arr));
+            const __m128i vdg = _mm_load_si128(reinterpret_cast<const __m128i*>(dg_arr));
+            const __m128i vdb = _mm_load_si128(reinterpret_cast<const __m128i*>(db_arr));
+
+            const __m128i wl = edge_weight(lr, lg, lb, cr, cg, cb);
+            const __m128i wr = edge_weight(rr, rg, rb, cr, cg, cb);
+            const __m128i wu = edge_weight(vur, vug, vub, cr, cg, cb);
+            const __m128i wd = edge_weight(vdr, vdg, vdb, cr, cg, cb);
+
+            const __m128i wsum = _mm_add_epi16(v_cw, _mm_add_epi16(_mm_add_epi16(wl, wr), _mm_add_epi16(wu, wd)));
+            const __m128 inv_lo = _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpacklo_epi16(wsum, v_zero)));
+            const __m128 inv_hi = _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpackhi_epi16(wsum, v_zero)));
+
+            auto blend_ch = [&](__m128i vc, __m128i vl, __m128i vr, __m128i vu, __m128i vd, uint8_t* dst_buf) {
+                // sigma <= 32 => wsum <= 256 => acc <= 255*256 = 65280 <= 65535 (fits exact uint16)
+                __m128i acc = _mm_mullo_epi16(v_cw, vc);
+                acc = _mm_add_epi16(acc, _mm_mullo_epi16(wl, vl));
+                acc = _mm_add_epi16(acc, _mm_mullo_epi16(wr, vr));
+                acc = _mm_add_epi16(acc, _mm_mullo_epi16(wu, vu));
+                acc = _mm_add_epi16(acc, _mm_mullo_epi16(wd, vd));
+                const __m128i r_lo = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(acc, v_zero)), inv_lo));
+                const __m128i r_hi = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(acc, v_zero)), inv_hi));
+                const __m128i packed = _mm_packus_epi16(_mm_packs_epi32(r_lo, r_hi), v_zero);
+                _mm_store_si128(reinterpret_cast<__m128i*>(dst_buf), packed);
+            };
+
+            blend_ch(cr, lr, rr, vur, vdr, out_r);
+            blend_ch(cg, lg, rg, vug, vdg, out_g);
+            blend_ch(cb, lb, rb, vub, vdb, out_b);
+
+            uint8_t* dst_p = dst_row + static_cast<size_t>(x) * 3;
+            for (int k = 0; k < 8; ++k) {
+                dst_p[k * 3 + 0] = out_r[k];
+                dst_p[k * 3 + 1] = out_g[k];
+                dst_p[k * 3 + 2] = out_b[k];
+            }
+        }
+    }
+#endif
+    for (; x < x_end; ++x) {
+        const size_t off = static_cast<size_t>(x) * channels;
+        const uint8_t* pc = mid_row + off;
+        const uint8_t* pl = pc - channels;
+        const uint8_t* pr = pc + channels;
+        const uint8_t* pu = up_row + off;
+        const uint8_t* pd = next_row + off;
+
+        auto edge_diff = [&](const uint8_t* pn) -> int32_t {
+            if (active_ch >= 3) {
+                const int32_t dr = std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
+                const int32_t dg = std::abs(static_cast<int32_t>(pn[1]) - pc[1]);
+                const int32_t db = std::abs(static_cast<int32_t>(pn[2]) - pc[2]);
+                return (dr + (dg << 1) + db) >> 2;
+            }
+            return std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
+        };
+
+        const int32_t dl = edge_diff(pl);
+        const int32_t dr = edge_diff(pr);
+        const int32_t du = edge_diff(pu);
+        const int32_t dd = edge_diff(pd);
+
+        const int32_t wl = (dl < sigma) ? (sigma - dl) : 0;
+        const int32_t wr = (dr < sigma) ? (sigma - dr) : 0;
+        const int32_t wu = (du < sigma) ? (sigma - du) : 0;
+        const int32_t wd = (dd < sigma) ? (sigma - dd) : 0;
+        const int32_t wsum = center_w + wl + wr + wu + wd;
+        if (wsum == center_w) continue;
+
+        const int32_t half = wsum >> 1;
+        const uint64_t rcp = rcp_lut[wsum];
+        for (uint8_t c = 0; c < active_ch; ++c) {
+            const int32_t acc = center_w * pc[c] + wl * pl[c] + wr * pr[c] + wu * pu[c] + wd * pd[c];
+            dst_row[off + c] = static_cast<uint8_t>((static_cast<uint64_t>(acc + half) * rcp) >> 28);
+        }
+    }
+}
+
+} // namespace
+
 void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
-                      const std::vector<LeafRecord>& leaves, uint8_t quality) {
+                      const std::vector<LeafRecord>& leaves, uint8_t quality, uint32_t threads) {
     // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 72) on wavelet tiles only
     if (!pixels || quality >= 72 || width < 3 || height < 3 || channels == 0 || leaves.empty()) return;
 
     const double t = (100.0 - static_cast<double>(quality)) / 100.0;
     const double base_step = 1.35 + 56.0 * std::pow(t, 1.85);
     const double fade = std::min(1.0, (72.0 - static_cast<double>(quality)) / 24.0);
-    const int32_t sigma = static_cast<int32_t>(std::lround(base_step * 0.55 * fade));
+    const int32_t sigma = std::min<int32_t>(32, static_cast<int32_t>(std::lround(base_step * 0.55 * fade)));
     if (sigma < 3) return;
+
+    bool all_wavelet = true;
+    bool any_wavelet = false;
+    for (const auto& leaf : leaves) {
+        if (leaf.codec == OXADEL_CODEC_WAVELET) any_wavelet = true;
+        else all_wavelet = false;
+    }
+    if (!any_wavelet) return;
 
     const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
     const size_t row_bytes = static_cast<size_t>(width) * channels;
     const int32_t center_w = sigma * 4; // Preserve subtle micro-detail while damping ringing
     const int32_t max_wsum = center_w + 4 * sigma;
 
-    // Precompute exact 28-bit reciprocals to eliminate per-pixel integer division
+    // Precompute exact 28-bit reciprocals for scalar/tail path
     std::vector<uint32_t> rcp_lut(static_cast<size_t>(max_wsum) + 1u, 0u);
     for (int32_t w = center_w; w <= max_wsum; ++w) {
         rcp_lut[w] = static_cast<uint32_t>(((1ULL << 28) + static_cast<uint64_t>(w) - 1ULL) / static_cast<uint64_t>(w));
     }
 
-    std::vector<uint8_t> prev_orig;
-    std::vector<uint8_t> cur_orig;
+    // Partition interior rows [1, height - 1) into fixed deterministic strips so output
+    // is 100% bit-identical regardless of thread count.
+    static constexpr uint32_t kStripH = 128;
+    const uint32_t interior_h = height - 2u;
+    const uint32_t num_strips = (interior_h + kStripH - 1u) / kStripH;
 
-    for (const auto& leaf : leaves) {
-        if (leaf.codec != OXADEL_CODEC_WAVELET) continue;
-        const uint32_t y_start = std::max<uint32_t>(1u, leaf.y);
-        const uint32_t y_end   = std::min<uint32_t>(height - 1u, leaf.y + leaf.h);
-        const uint32_t x_start = std::max<uint32_t>(1u, leaf.x);
-        const uint32_t x_end   = std::min<uint32_t>(width - 1u, leaf.x + leaf.w);
-        if (y_start >= y_end || x_start >= x_end) continue;
+    // Pre-snapshot the 1-row top and bottom boundary of every strip before writing pixels
+    std::vector<std::vector<uint8_t>> strip_top(num_strips);
+    std::vector<std::vector<uint8_t>> strip_bot(num_strips);
+    for (uint32_t s = 0; s < num_strips; ++s) {
+        const uint32_t sy0 = 1u + s * kStripH;
+        const uint32_t sy1 = std::min<uint32_t>(height - 1u, sy0 + kStripH);
+        strip_top[s].assign(pixels + static_cast<size_t>(sy0 - 1u) * row_bytes,
+                            pixels + static_cast<size_t>(sy0) * row_bytes);
+        strip_bot[s].assign(pixels + static_cast<size_t>(sy1) * row_bytes,
+                            pixels + static_cast<size_t>(sy1 + 1u) * row_bytes);
+    }
 
-        const uint32_t span_x0 = x_start - 1u;
-        const uint32_t span_w  = (x_end - x_start) + 2u;
-        const size_t span_bytes = static_cast<size_t>(span_w) * channels;
-        prev_orig.resize(span_bytes);
-        cur_orig.resize(span_bytes);
+    auto process_strip = [&](uint32_t s) {
+        const uint32_t sy0 = 1u + s * kStripH;
+        const uint32_t sy1 = std::min<uint32_t>(height - 1u, sy0 + kStripH);
 
-        std::memcpy(prev_orig.data(),
-                    pixels + static_cast<size_t>(y_start - 1u) * row_bytes + static_cast<size_t>(span_x0) * channels,
-                    span_bytes);
+        std::vector<const LeafRecord*> strip_leaves;
+        if (!all_wavelet) {
+            for (const auto& leaf : leaves) {
+                if (leaf.codec != OXADEL_CODEC_WAVELET) continue;
+                const uint32_t ly0 = std::max<uint32_t>(1u, leaf.y);
+                const uint32_t ly1 = std::min<uint32_t>(height - 1u, leaf.y + leaf.h);
+                if (ly1 > sy0 && ly0 < sy1) {
+                    strip_leaves.push_back(&leaf);
+                }
+            }
+            if (strip_leaves.empty()) return;
+        }
 
-        for (uint32_t y = y_start; y < y_end; ++y) {
+        std::vector<uint8_t> prev_orig = strip_top[s];
+        std::vector<uint8_t> cur_orig(row_bytes);
+
+        for (uint32_t y = sy0; y < sy1; ++y) {
             uint8_t* dst_row = pixels + static_cast<size_t>(y) * row_bytes;
-            const uint8_t* next_row = pixels + static_cast<size_t>(y + 1u) * row_bytes;
-            std::memcpy(cur_orig.data(), dst_row + static_cast<size_t>(span_x0) * channels, span_bytes);
+            const uint8_t* next_row = (y + 1u == sy1)
+                ? strip_bot[s].data()
+                : (pixels + static_cast<size_t>(y + 1u) * row_bytes);
+            std::memcpy(cur_orig.data(), dst_row, row_bytes);
 
             const uint8_t* up_row = prev_orig.data();
             const uint8_t* mid_row = cur_orig.data();
 
-            uint32_t x = x_start;
-#if defined(OXADEL_NEON)
-            if (channels == 3) {
-                const int16x8_t v_sigma = vdupq_n_s16(static_cast<int16_t>(sigma));
-                const int16x8_t v_cw = vdupq_n_s16(static_cast<int16_t>(center_w));
-                const int16x8_t v_zero = vdupq_n_s16(0);
-
-                auto edge_diff_rgb_neon = [](const uint8x8x3_t& pn, const uint8x8x3_t& pc) -> int16x8_t {
-                    const uint16x8_t dr = vabdl_u8(pn.val[0], pc.val[0]);
-                    const uint16x8_t dg = vabdl_u8(pn.val[1], pc.val[1]);
-                    const uint16x8_t db = vabdl_u8(pn.val[2], pc.val[2]);
-                    const uint16x8_t sum = vaddq_u16(vaddq_u16(dr, db), vshlq_n_u16(dg, 1));
-                    return vreinterpretq_s16_u16(vshrq_n_u16(sum, 2));
-                };
-
-                for (; x + 8 <= x_end; x += 8) {
-                    const size_t loc = static_cast<size_t>(x - span_x0) * 3;
-                    const uint8x8x3_t pc = vld3_u8(mid_row + loc);
-                    const uint8x8x3_t pl = vld3_u8(mid_row + loc - 3);
-                    const uint8x8x3_t pr = vld3_u8(mid_row + loc + 3);
-                    const uint8x8x3_t pu = vld3_u8(up_row + loc);
-                    const uint8x8x3_t pd = vld3_u8(next_row + static_cast<size_t>(x) * 3);
-
-                    const int16x8_t wl = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pl, pc)), v_zero);
-                    const int16x8_t wr = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pr, pc)), v_zero);
-                    const int16x8_t wu = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pu, pc)), v_zero);
-                    const int16x8_t wd = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pd, pc)), v_zero);
-
-                    const int16x8_t wsum_v = vaddq_s16(v_cw, vaddq_s16(vaddq_s16(wl, wr), vaddq_s16(wu, wd)));
-                    int16_t wsum_arr[8];
-                    vst1q_s16(wsum_arr, wsum_v);
-
-                    uint32_t rcp_arr[8];
-                    for (int k = 0; k < 8; ++k) rcp_arr[k] = rcp_lut[wsum_arr[k]];
-                    const int32x4_t half_lo = vshrq_n_s32(vmovl_s16(vget_low_s16(wsum_v)), 1);
-                    const int32x4_t half_hi = vshrq_n_s32(vmovl_s16(vget_high_s16(wsum_v)), 1);
-
-                    uint8x8x3_t out;
-                    for (int c = 0; c < 3; ++c) {
-                        const int16x8_t cc = vreinterpretq_s16_u16(vmovl_u8(pc.val[c]));
-                        const int16x8_t cl = vreinterpretq_s16_u16(vmovl_u8(pl.val[c]));
-                        const int16x8_t cr = vreinterpretq_s16_u16(vmovl_u8(pr.val[c]));
-                        const int16x8_t cu = vreinterpretq_s16_u16(vmovl_u8(pu.val[c]));
-                        const int16x8_t cd = vreinterpretq_s16_u16(vmovl_u8(pd.val[c]));
-
-                        int32x4_t acc_lo = vmlal_s16(vmlal_s16(vmull_s16(vget_low_s16(v_cw), vget_low_s16(cc)),
-                                                               vget_low_s16(wl), vget_low_s16(cl)),
-                                                     vget_low_s16(wr), vget_low_s16(cr));
-                        acc_lo = vmlal_s16(vmlal_s16(acc_lo, vget_low_s16(wu), vget_low_s16(cu)),
-                                           vget_low_s16(wd), vget_low_s16(cd));
-                        acc_lo = vaddq_s32(acc_lo, half_lo);
-
-                        int32x4_t acc_hi = vmlal_s16(vmlal_s16(vmull_s16(vget_high_s16(v_cw), vget_high_s16(cc)),
-                                                               vget_high_s16(wl), vget_high_s16(cl)),
-                                                     vget_high_s16(wr), vget_high_s16(cr));
-                        acc_hi = vmlal_s16(vmlal_s16(acc_hi, vget_high_s16(wu), vget_high_s16(cu)),
-                                           vget_high_s16(wd), vget_high_s16(cd));
-                        acc_hi = vaddq_s32(acc_hi, half_hi);
-
-                        int32_t acc_arr[8];
-                        vst1q_s32(acc_arr, acc_lo);
-                        vst1q_s32(acc_arr + 4, acc_hi);
-                        uint8_t ch_out[8];
-                        for (int k = 0; k < 8; ++k) {
-                            ch_out[k] = static_cast<uint8_t>((static_cast<uint64_t>(acc_arr[k]) * rcp_arr[k]) >> 28);
-                        }
-                        out.val[c] = vld1_u8(ch_out);
+            if (all_wavelet) {
+                epf_filter_span(dst_row, up_row, mid_row, next_row,
+                                1u, width - 1u, channels, active_ch, sigma, center_w, rcp_lut.data());
+            } else {
+                for (const LeafRecord* leaf : strip_leaves) {
+                    if (y < leaf->y || y >= leaf->y + leaf->h) continue;
+                    const uint32_t x_start = std::max<uint32_t>(1u, leaf->x);
+                    const uint32_t x_end   = std::min<uint32_t>(width - 1u, leaf->x + leaf->w);
+                    if (x_start < x_end) {
+                        epf_filter_span(dst_row, up_row, mid_row, next_row,
+                                        x_start, x_end, channels, active_ch, sigma, center_w, rcp_lut.data());
                     }
-                    vst3_u8(dst_row + static_cast<size_t>(x) * 3, out);
                 }
             }
-#endif
-            for (; x < x_end; ++x) {
-                const size_t loc = static_cast<size_t>(x - span_x0) * channels;
-                const uint8_t* pc = mid_row + loc;
-                const uint8_t* pl = pc - channels;
-                const uint8_t* pr = pc + channels;
-                const uint8_t* pu = up_row + loc;
-                const uint8_t* pd = next_row + static_cast<size_t>(x) * channels;
-
-                auto edge_diff = [&](const uint8_t* pn) -> int32_t {
-                    if (active_ch >= 3) {
-                        const int32_t dr = std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
-                        const int32_t dg = std::abs(static_cast<int32_t>(pn[1]) - pc[1]);
-                        const int32_t db = std::abs(static_cast<int32_t>(pn[2]) - pc[2]);
-                        return (dr + (dg << 1) + db) >> 2;
-                    }
-                    return std::abs(static_cast<int32_t>(pn[0]) - pc[0]);
-                };
-
-                const int32_t dl = edge_diff(pl);
-                const int32_t dr = edge_diff(pr);
-                const int32_t du = edge_diff(pu);
-                const int32_t dd = edge_diff(pd);
-
-                const int32_t wl = (dl < sigma) ? (sigma - dl) : 0;
-                const int32_t wr = (dr < sigma) ? (sigma - dr) : 0;
-                const int32_t wu = (du < sigma) ? (sigma - du) : 0;
-                const int32_t wd = (dd < sigma) ? (sigma - dd) : 0;
-                const int32_t wsum = center_w + wl + wr + wu + wd;
-                if (wsum == center_w) continue;
-
-                const int32_t half = wsum >> 1;
-                const uint64_t rcp = rcp_lut[wsum];
-                const size_t dst_idx = static_cast<size_t>(x) * channels;
-                for (uint8_t c = 0; c < active_ch; ++c) {
-                    const int32_t acc = center_w * pc[c] + wl * pl[c] + wr * pr[c] + wu * pu[c] + wd * pd[c];
-                    dst_row[dst_idx + c] = static_cast<uint8_t>((static_cast<uint64_t>(acc + half) * rcp) >> 28);
-                }
-            }
-
             prev_orig.swap(cur_orig);
         }
+    };
+
+    const uint32_t actual_threads = std::min(std::max(1u, threads), num_strips);
+    if (actual_threads <= 1) {
+        for (uint32_t s = 0; s < num_strips; ++s) process_strip(s);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(actual_threads);
+        for (uint32_t tid = 0; tid < actual_threads; ++tid) {
+            const uint32_t s0 = (num_strips * tid) / actual_threads;
+            const uint32_t s1 = (num_strips * (tid + 1)) / actual_threads;
+            workers.emplace_back([&, s0, s1]() {
+                for (uint32_t s = s0; s < s1; ++s) process_strip(s);
+            });
+        }
+        for (auto& w : workers) if (w.joinable()) w.join();
     }
 }
 

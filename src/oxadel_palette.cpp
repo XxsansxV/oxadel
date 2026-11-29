@@ -158,6 +158,304 @@ bool decode(const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size) {
 
 } // namespace lz
 
+namespace ctx_rc {
+
+struct BinModel {
+    uint16_t prob = 2048; // P(bit == 0) in [1, 4095]
+    inline void update(int bit) {
+        if (!bit) {
+            const uint16_t d = static_cast<uint16_t>((4096u - prob) >> 5);
+            const uint32_t next = static_cast<uint32_t>(prob) + (d ? d : 1u);
+            prob = static_cast<uint16_t>(next < 4095u ? next : 4095u);
+        } else {
+            const uint16_t d = static_cast<uint16_t>(prob >> 5);
+            const int32_t next = static_cast<int32_t>(prob) - static_cast<int32_t>(d ? d : 1u);
+            prob = static_cast<uint16_t>(next > 1 ? next : 1);
+        }
+    }
+};
+
+struct BinRangeEncoder {
+    uint64_t low = 0;
+    uint32_t range = 0xFFFFFFFFu;
+    uint8_t cache = 0;
+    uint64_t cache_size = 1;
+    std::vector<uint8_t> output;
+
+    inline void shift_low() {
+        if ((low >> 32) != 0 || low < 0xFF000000ull) {
+            const uint8_t carry = static_cast<uint8_t>((low >> 32) & 1u);
+            output.push_back(static_cast<uint8_t>(cache + carry));
+            for (; cache_size > 1; --cache_size) {
+                output.push_back(static_cast<uint8_t>(0xFFu + carry));
+            }
+            cache = static_cast<uint8_t>((low >> 24) & 0xFFu);
+        } else {
+            ++cache_size;
+        }
+        low = (low & 0x00FFFFFFull) << 8;
+    }
+
+    inline void encode(int bit, BinModel& m) {
+        const uint32_t bound = (range >> 12) * m.prob;
+        if (!bit) {
+            range = bound;
+        } else {
+            low += bound;
+            range -= bound;
+        }
+        m.update(bit);
+        while (range < (1u << 24)) {
+            shift_low();
+            range <<= 8;
+        }
+    }
+
+    void flush() {
+        for (int i = 0; i < 5; ++i) shift_low();
+    }
+};
+
+struct BinRangeDecoder {
+    uint32_t range = 0xFFFFFFFFu;
+    uint32_t code = 0;
+    const uint8_t* data = nullptr;
+    size_t pos = 0;
+    size_t limit = 0;
+    bool error = false;
+
+    bool init(const uint8_t* d, size_t sz) {
+        if (!d || sz < 5) {
+            error = true;
+            return false;
+        }
+        data = d;
+        limit = sz;
+        pos = 1; // skip initial cache byte
+        code = 0;
+        for (int i = 0; i < 4; ++i) {
+            code = (code << 8) | data[pos++];
+        }
+        return true;
+    }
+
+    inline int decode(BinModel& m) {
+        const uint32_t bound = (range >> 12) * m.prob;
+        int bit;
+        if (code < bound) {
+            range = bound;
+            bit = 0;
+        } else {
+            code -= bound;
+            range -= bound;
+            bit = 1;
+        }
+        m.update(bit);
+        while (range < (1u << 24)) {
+            if (pos >= limit) {
+                error = true;
+                return 0;
+            }
+            code = (code << 8) | data[pos++];
+            range <<= 8;
+        }
+        return bit;
+    }
+};
+
+inline int tree_bits_for(uint16_t num_cols) {
+    int bits = 1;
+    while ((1u << bits) < num_cols) ++bits;
+    return bits;
+}
+
+bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols, std::vector<uint8_t>& dst) {
+    if (!indices || w == 0 || h == 0 || num_cols < 2 || num_cols > 256) return false;
+    BinRangeEncoder enc;
+    enc.output.reserve(std::max<size_t>(64, (static_cast<size_t>(w) * h) / 8));
+
+    if (num_cols == 2) {
+        // 8-neighbor (256-context) JBIG-style adaptive binary range coder
+        std::array<BinModel, 256> models;
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* row = indices + static_cast<size_t>(y) * w;
+            const uint8_t* row_n = (y >= 1) ? (indices + static_cast<size_t>(y - 1) * w) : nullptr;
+            const uint8_t* row_nn = (y >= 2) ? (indices + static_cast<size_t>(y - 2) * w) : nullptr;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t b0 = (x >= 1) ? (row[x - 1] & 1u) : 0u;
+                const uint32_t b1 = (x >= 2) ? (row[x - 2] & 1u) : b0;
+                const uint32_t b2 = row_n ? (row_n[x] & 1u) : 0u;
+                const uint32_t b3 = row_nn ? (row_nn[x] & 1u) : b2;
+                const uint32_t b4 = (row_n && x >= 1) ? (row_n[x - 1] & 1u) : b2;
+                const uint32_t b5 = (row_n && x + 1 < w) ? (row_n[x + 1] & 1u) : b2;
+                const uint32_t b6 = (row_n && x >= 2) ? (row_n[x - 2] & 1u) : b4;
+                const uint32_t b7 = (row_n && x + 2 < w) ? (row_n[x + 2] & 1u) : b5;
+                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) |
+                                     (b4 << 4) | (b5 << 5) | (b6 << 6) | (b7 << 7);
+                enc.encode(row[x] & 1, models[ctx]);
+            }
+        }
+    } else {
+        // Multi-color 2D causal neighbor-match + adaptive binary-tree index coder
+        std::array<BinModel, 8> m_w, m_n, m_nw, m_ne;
+        std::array<BinModel, 256> tree;
+        const int bits = tree_bits_for(num_cols);
+
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t* row = indices + static_cast<size_t>(y) * w;
+            const uint8_t* row_n = (y >= 1) ? (indices + static_cast<size_t>(y - 1) * w) : nullptr;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t val = row[x];
+                const uint8_t cW  = (x >= 1) ? row[x - 1] : 0;
+                const uint8_t cN  = row_n ? row_n[x] : cW;
+                const uint8_t cNW = (row_n && x >= 1) ? row_n[x - 1] : cN;
+                const uint8_t cNE = (row_n && x + 1 < w) ? row_n[x + 1] : cN;
+                const uint32_t mctx = ((cW == cN) ? 0u : 1u) |
+                                      ((cNW == cW) ? 0u : 2u) |
+                                      ((cNE == cN) ? 0u : 4u);
+
+                if (val == cW) {
+                    enc.encode(1, m_w[mctx]);
+                    continue;
+                }
+                enc.encode(0, m_w[mctx]);
+
+                if (cN != cW) {
+                    if (val == cN) {
+                        enc.encode(1, m_n[mctx]);
+                        continue;
+                    }
+                    enc.encode(0, m_n[mctx]);
+                }
+                if (cNW != cW && cNW != cN) {
+                    if (val == cNW) {
+                        enc.encode(1, m_nw[mctx]);
+                        continue;
+                    }
+                    enc.encode(0, m_nw[mctx]);
+                }
+                if (cNE != cW && cNE != cN && cNE != cNW) {
+                    if (val == cNE) {
+                        enc.encode(1, m_ne[mctx]);
+                        continue;
+                    }
+                    enc.encode(0, m_ne[mctx]);
+                }
+
+                uint32_t node = 1;
+                uint32_t prefix = 0;
+                for (int b = bits - 1; b >= 0; --b) {
+                    if ((prefix | (1u << b)) >= num_cols) {
+                        node = (node << 1);
+                        continue;
+                    }
+                    const int bit = (val >> b) & 1;
+                    enc.encode(bit, tree[node]);
+                    if (bit) prefix |= (1u << b);
+                    node = (node << 1) | static_cast<uint32_t>(bit);
+                }
+            }
+        }
+    }
+
+    enc.flush();
+    dst = std::move(enc.output);
+    return true;
+}
+
+bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t num_cols, uint8_t* out) {
+    if (!in || !out || w == 0 || h == 0 || num_cols < 2 || num_cols > 256) return false;
+    BinRangeDecoder dec;
+    if (!dec.init(in, in_size)) return false;
+
+    if (num_cols == 2) {
+        std::array<BinModel, 256> models;
+        for (uint32_t y = 0; y < h; ++y) {
+            uint8_t* row = out + static_cast<size_t>(y) * w;
+            const uint8_t* row_n = (y >= 1) ? (out + static_cast<size_t>(y - 1) * w) : nullptr;
+            const uint8_t* row_nn = (y >= 2) ? (out + static_cast<size_t>(y - 2) * w) : nullptr;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t b0 = (x >= 1) ? (row[x - 1] & 1u) : 0u;
+                const uint32_t b1 = (x >= 2) ? (row[x - 2] & 1u) : b0;
+                const uint32_t b2 = row_n ? (row_n[x] & 1u) : 0u;
+                const uint32_t b3 = row_nn ? (row_nn[x] & 1u) : b2;
+                const uint32_t b4 = (row_n && x >= 1) ? (row_n[x - 1] & 1u) : b2;
+                const uint32_t b5 = (row_n && x + 1 < w) ? (row_n[x + 1] & 1u) : b2;
+                const uint32_t b6 = (row_n && x >= 2) ? (row_n[x - 2] & 1u) : b4;
+                const uint32_t b7 = (row_n && x + 2 < w) ? (row_n[x + 2] & 1u) : b5;
+                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) |
+                                     (b4 << 4) | (b5 << 5) | (b6 << 6) | (b7 << 7);
+                row[x] = static_cast<uint8_t>(dec.decode(models[ctx]));
+                if (dec.error) return false;
+            }
+        }
+    } else {
+        std::array<BinModel, 8> m_w, m_n, m_nw, m_ne;
+        std::array<BinModel, 256> tree;
+        const int bits = tree_bits_for(num_cols);
+
+        for (uint32_t y = 0; y < h; ++y) {
+            uint8_t* row = out + static_cast<size_t>(y) * w;
+            const uint8_t* row_n = (y >= 1) ? (out + static_cast<size_t>(y - 1) * w) : nullptr;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t cW  = (x >= 1) ? row[x - 1] : 0;
+                const uint8_t cN  = row_n ? row_n[x] : cW;
+                const uint8_t cNW = (row_n && x >= 1) ? row_n[x - 1] : cN;
+                const uint8_t cNE = (row_n && x + 1 < w) ? row_n[x + 1] : cN;
+                const uint32_t mctx = ((cW == cN) ? 0u : 1u) |
+                                      ((cNW == cW) ? 0u : 2u) |
+                                      ((cNE == cN) ? 0u : 4u);
+
+                if (dec.decode(m_w[mctx])) {
+                    if (dec.error) return false;
+                    row[x] = cW;
+                    continue;
+                }
+                if (cN != cW) {
+                    if (dec.decode(m_n[mctx])) {
+                        if (dec.error) return false;
+                        row[x] = cN;
+                        continue;
+                    }
+                }
+                if (cNW != cW && cNW != cN) {
+                    if (dec.decode(m_nw[mctx])) {
+                        if (dec.error) return false;
+                        row[x] = cNW;
+                        continue;
+                    }
+                }
+                if (cNE != cW && cNE != cN && cNE != cNW) {
+                    if (dec.decode(m_ne[mctx])) {
+                        if (dec.error) return false;
+                        row[x] = cNE;
+                        continue;
+                    }
+                }
+
+                uint32_t node = 1;
+                uint32_t val = 0;
+                for (int b = bits - 1; b >= 0; --b) {
+                    if ((val | (1u << b)) >= num_cols) {
+                        node = (node << 1);
+                        continue;
+                    }
+                    const int bit = dec.decode(tree[node]);
+                    if (dec.error) return false;
+                    if (bit) val |= (1u << b);
+                    node = (node << 1) | static_cast<uint32_t>(bit);
+                }
+                if (val >= num_cols) return false;
+                row[x] = static_cast<uint8_t>(val);
+            }
+        }
+    }
+
+    return !dec.error;
+}
+
+} // namespace ctx_rc
+
 } // anonymous namespace
 
 bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels,
@@ -319,12 +617,17 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
         std::vector<uint8_t> lz_bytes;
         bool lz_ok = lz::encode(indices.data(), indices.size(), lz_bytes);
 
+        // Mode 4: 2D Contextual Adaptive Range Coder (JBIG-style binary / neighbor-match multi-color)
+        std::vector<uint8_t> rc_bytes;
+        bool rc_ok = ctx_rc::encode(indices.data(), w, h, num_cols, rc_bytes);
+
         const size_t pal_table_bytes = static_cast<size_t>(num_cols) * channels;
         const size_t rle_total   = 2 + pal_table_bytes + 1 + rle_bytes.size();
         const size_t raw_total   = 2 + pal_table_bytes + 1 + indices.size();
         const size_t match_total = 2 + pal_table_bytes + 1 + match_bytes.size();
         const size_t lz_total    = lz_ok ? (2 + pal_table_bytes + 1 + lz_bytes.size()) : SIZE_MAX;
-        const size_t best_total  = std::min({rle_total, raw_total, match_total, lz_total});
+        const size_t rc_total    = rc_ok ? (2 + pal_table_bytes + 1 + rc_bytes.size()) : SIZE_MAX;
+        const size_t best_total  = std::min({rle_total, raw_total, match_total, lz_total, rc_total});
 
         if (max_allowed_bytes > 0 && best_total >= max_allowed_bytes) {
             return false;
@@ -339,7 +642,10 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
             payload.insert(payload.end(), c.begin(), c.end());
         }
 
-        if (best_total == lz_total) {
+        if (best_total == rc_total) {
+            payload.push_back(4); // 4 = 2D Contextual Adaptive Range Coder
+            payload.insert(payload.end(), rc_bytes.begin(), rc_bytes.end());
+        } else if (best_total == lz_total) {
             payload.push_back(3); // 3 = LZ Match Coder (Deflate/LZ4 style)
             payload.insert(payload.end(), lz_bytes.begin(), lz_bytes.end());
         } else if (best_total == match_total) {
@@ -476,6 +782,11 @@ bool unpack_palette_indices(const uint8_t* body, size_t body_size,
     } else if (enc_mode == 3) {
         // Mode 3: LZ Match Coder (Screen Content Mode)
         if (!lz::decode(body + 1, body_size - 1, out_indices, total_px)) {
+            return false;
+        }
+    } else if (enc_mode == 4) {
+        // Mode 4: 2D Contextual Adaptive Range Coder
+        if (!ctx_rc::decode(body + 1, body_size - 1, w, h, num_cols, out_indices)) {
             return false;
         }
     } else {
@@ -647,11 +958,11 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
             }
         }
 
-        // Fill Cb and Cr in subsampled chroma
-        const uint32_t cx0 = x0 / 2;
-        const uint32_t cy0 = y0 / 2;
-        const uint32_t cw_leaf = (w + 1) / 2;
-        const uint32_t ch_leaf = (h + 1) / 2;
+        // Fill Cb and Cr in subsampled chroma (exact non-overlapping 4:2:0 ownership)
+        const uint32_t cx0 = (x0 + 1u) / 2u;
+        const uint32_t cy0 = (y0 + 1u) / 2u;
+        const uint32_t cw_leaf = (x0 + w + 1u) / 2u - cx0;
+        const uint32_t ch_leaf = (y0 + h + 1u) / 2u - cy0;
 
         for (uint32_t lcy = 0; lcy < ch_leaf; ++lcy) {
             const size_t c_row_start = static_cast<size_t>(cy0 + lcy) * full_cw + cx0;
@@ -702,22 +1013,22 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
         }
     }
 
-    // Write 4:2:0 subsampled chroma (downsample 2x2 with averaging)
-    const uint32_t cx0 = x0 / 2;
-    const uint32_t cy0 = y0 / 2;
-    const uint32_t cw_leaf = (w + 1) / 2;
-    const uint32_t ch_leaf = (h + 1) / 2;
+    // Write 4:2:0 subsampled chroma (downsample 2x2 with averaging, exact non-overlapping ownership)
+    const uint32_t cx0 = (x0 + 1u) / 2u;
+    const uint32_t cy0 = (y0 + 1u) / 2u;
+    const uint32_t cw_leaf = (x0 + w + 1u) / 2u - cx0;
+    const uint32_t ch_leaf = (y0 + h + 1u) / 2u - cy0;
 
     for (uint32_t lcy = 0; lcy < ch_leaf; ++lcy) {
         const size_t c_row_start = static_cast<size_t>(cy0 + lcy) * full_cw + cx0;
-        const uint32_t ly0 = lcy * 2;
-        const uint32_t ly1 = std::min(ly0 + 1, h - 1);
+        const uint32_t ly0 = (cy0 + lcy) * 2u - y0;
+        const uint32_t ly1 = std::min(ly0 + 1u, h - 1u);
         const uint8_t* idx_row0 = indices.data() + static_cast<size_t>(ly0) * w;
         const uint8_t* idx_row1 = indices.data() + static_cast<size_t>(ly1) * w;
 
         for (uint32_t lcx = 0; lcx < cw_leaf; ++lcx) {
-            const uint32_t lx0 = lcx * 2;
-            const uint32_t lx1 = std::min(lx0 + 1, w - 1);
+            const uint32_t lx0 = (cx0 + lcx) * 2u - x0;
+            const uint32_t lx1 = std::min(lx0 + 1u, w - 1u);
 
             const auto& e00 = lut[idx_row0[lx0]];
             const auto& e01 = lut[idx_row0[lx1]];

@@ -23,7 +23,7 @@ def main():
     enc_parser.add_argument("output", type=str, help="Path to output .oxd or .oxadel file")
     enc_parser.add_argument("--quality", "-q", type=int, default=80, help="Quality 1..100 (default: 80)")
     enc_parser.add_argument("--lossless", "-l", action="store_true", help="100% bit-exact lossless mode")
-    enc_parser.add_argument("--max-tile", type=int, default=256, help="Maximum tile dimension (default: 256)")
+    enc_parser.add_argument("--max-tile", type=int, default=0, help="Maximum tile dimension (0 = auto: 256 <8MP, 512 >=8MP)")
     enc_parser.add_argument("--anti-rot", "-r", action="store_true", help="Enable Reed-Solomon self-healing parity")
     enc_parser.add_argument("--threads", "-t", type=int, default=0, help="Worker threads (0 = auto)")
 
