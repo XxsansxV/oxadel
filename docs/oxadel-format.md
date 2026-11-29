@@ -56,16 +56,18 @@ Each leaf independently selects the optimal codec via single-pass **Parseval RGB
 
 ---
 
-## 4. Perceptual Quantization, Visual Masking & Loop Filters
+## 4. Perceptual Quantization, Visual Masking, RDOQ & Loop Filters
 
-- **Continuous CSF quantization** (`compute_step_size_f` in `src/oxadel_wavelet.cpp`):
+- **HVS CSF subband quantization** (`compute_step_size_f` in `src/oxadel_wavelet.cpp`):
   - Smooth monotonic base step `base_step = 1.35 + 56.0 * ((100 - Q) / 100)^1.85` (floor `>= 1.35` guarantees Q97 stays below Q99/lossless).
-  - Orientation- and level-dependent CSF weights (finest diagonal `HH1` quantized coarsest, `LL5` kept finest) with unbiased rounding on `LL` and `0.625 * step` MMSE dead-zone on detail subbands.
-- **Zero-bit causal visual masking (`Q < 88`):**
-  - `build_l1_mask_map()` computes local texture activity from already-dequantized `L2` (`HL2`/`LH2`/`HH2`) energy and modulates `L1` quantization steps (`0.88–1.30×`, clamped `>= 1.35f`). Because it depends only on decoded `L2` coefficients, encode and decode stay bit-identical with zero signaling overhead.
+  - Perceptual HVS CSF weights across levels (`L5 = 0.68`, `L4 = 0.72`, `L3 = 0.80`, `L2 = 0.94`, `L1 = 1.12`, `HH1 = 1.50`, smoothly blending flat above Q75) and balanced 4:2:0 chroma allocation (`1.12`, blending toward `1.00` at high Q).
+- **Zero-bit causal visual & Weber-Fechner luminance masking (`Q < 88`):**
+  - `build_causal_mask_map()` modulates `L1` quantization steps from already-dequantized `L2` texture energy (`smooth_boost = 0.10`, `tex_atten = 0.18`) AND local `LL` brightness (`-8%` finer in dark shadows, `+8%` coarser in bright highlights — capturing XYB-style Weber-Fechner contrast sensitivity with zero signaling overhead).
+- **Context-adaptive & sign-prediction-aware 4×4 RDOQ (`quantize_detail_band_rdoq`):**
+  - Single-pass Lagrangian soft-thresholding (`λ = c_lam * step^2`, scaled gently on `L3..5` and stronger on `L1/HH1`) conditioned on causal quantized neighbors (`left`/`up`/`parent`) and exact sign-predictor bit cost, plus trailing-nonzero and isolated 4×4 block pruning. Strictly monotonic with `Q` and zero decode overhead.
 - **Post-decode loop filters (8-bit lossy):**
   - **Tile-seam deblocking** (`apply_deblock_filter`, `Q < 75`): filters only actual internal leaf seams.
-  - **Edge-Preserving Loop Filter (EPF)** (`apply_epf_filter`, `Q < 78`): 5-tap joint-guided integer tent-kernel bilateral filter scoped strictly to `OXADEL_CODEC_WAVELET` leaves (leaving palette/predictive UI tiles razor sharp), using a bit-exact 28-bit reciprocal table to avoid per-pixel division.
+  - **Edge-Preserving Loop Filter (EPF)** (`apply_epf_filter`, `Q < 72`): 5-tap joint-guided integer tent-kernel bilateral filter (`sigma = 0.55 * step * fade`, `center_w = 4 * sigma`) scoped strictly to `OXADEL_CODEC_WAVELET` leaves, using a bit-exact 28-bit reciprocal table.
 
 ---
 
@@ -73,14 +75,18 @@ Each leaf independently selects the optimal codec via single-pass **Parseval RGB
 
 Implemented in `src/oxadel_entropy.hpp` and `src/oxadel_entropy.cpp`:
 
-- **20-context, 25-symbol hybrid-uint rANS** (`SCALE = 4096`):
-  - `sym 0` = zero, `sym 1..23` = magnitude class + raw extra bits + sign (exact up to `|v| = 540,672`, zero clamping), `sym 24` = EOB.
+- **52-context, 28-symbol hybrid-uint rANS** (`SCALE = 4096`):
+  - `sym 0` = zero, `sym 1..8` = exact magnitudes `1..8` (0 magnitude extra bits), `sym 9..27` = hybrid-uint classes covering `|v|` up to `540,676`.
   - Reversible **Paeth DPCM** on the `LL` subband with neighbor-residual contexts.
-  - **4×4 block significance skipping** with causal left/up block + parent-subband activity contexts (`HL`/`LH`/`HH` orientation-aware).
-- **Shared image-level codebook:** serialized with compact varint frequencies (~280–420 B per image) in the container's shared section.
+  - **1-bit subband-all-zero skip** before scanning 4×4 blocks.
+  - **6-state parent-conditioned 4×4 block significance** (`par_nz * 3 + left_nz + up_nz`, split across Luma `L2+`, Luma `L1 HL/LH`, and Luma `L1 HH`/Chroma).
+  - **Orientation-aware 4×4 block scan:** column-major for `HL` (vertical edges), row-major for `LH`/`HH`, with causal `up-right` / `down-left` activity neighbors.
+  - **Causal oriented sign prediction** (8 binary contexts split across Luma `L2+` vs Luma `L1`/Chroma): exploits the 85–97% high-pass sign anti-correlation and 65–81% low-pass sign correlation in CDF 9/7 detail subbands (falling back to 1 raw bit when causal neighbors are zero).
+  - **Dedicated 4-context binary `is_last_nz`** emitted only after nonzero coefficients (eliminating inline `EOB` symbols from coefficient alphabets).
+- **Shared image-level codebook:** serialized with compact varint frequencies in the container's shared section.
 - **High-speed encode/decode tables:**
   - `EncodedCodebook` precomputes 44-bit reciprocals (`q = (r * rcp) >> 44`), removing integer division from the rANS encode inner loop.
-  - `DecodedCodebook` precomputes the 80 KB `lut[20][4096]` once per image instead of per tile.
+  - `DecodedCodebook` precomputes `lut[52][4096]` once per image instead of per tile.
 
 ---
 
@@ -122,15 +128,16 @@ Reference measurements (`threads=1`, negative BD-Rate / positive BD-PSNR = Oxade
 
 | Image | vs JPEG 4:2:0 (PSNR) | vs JPEG 4:2:0 (SSIM) | vs JPEG BD-PSNR | vs JXL `-e 7` (PSNR) | vs JXL `-e 7` (SSIM) |
 |---|---:|---:|---:|---:|---:|
-| `kodim01.png` (768×512) | **-24.9%** | **-18.4%** | **+2.4 dB** | +3.2% | +8.0% |
-| `kodim03.png` (768×512) | **-38.2%** | **-19.2%** | **+2.5 dB** | **-24.9%** | +8.1% |
-| `kodim05.png` (768×512) | **-28.1%** | **-16.7%** | **+2.7 dB** | **-7.3%** | +7.9% |
-| `kodim23.png` (768×512) | **-42.1%** | **-22.7%** | **+2.1 dB** | **-24.5%** | +5.9% |
-| `test_synthetic_ui.png` (960×640) | **-65.4%** | **-61.1%** | n/a | **-45.4%** | **-39.1%** |
+| `kodim01.png` (768×512) | **-29.2%** | **-24.5%** | **+2.8 dB** | **-1.8%** | +1.1% |
+| `kodim03.png` (768×512) | **-41.0%** | **-26.3%** | **+2.8 dB** | **-28.3%** | **-0.9%** |
+| `kodim05.png` (768×512) | **-31.6%** | **-24.2%** | **+3.0 dB** | **-12.0%** | **-0.9%** |
+| `kodim23.png` (768×512) | **-44.6%** | **-29.9%** | **+2.3 dB** | **-27.9%** | **-3.7%** |
+| `test_synthetic_ui.png` (960×640) | **-64.1%** | **-59.4%** | n/a | **-44.8%** | **-38.7%** |
+| `landscape_2k.png` (3072×2048, 4T) | **-40.4%** | **-19.0%** | **+1.2 dB** | **-2.1%** | +10.5% |
 
-Throughput on `kodim01.png` (768×512, Q75, 134.1 KB, x86-64):
-- **1 thread:** encode ~18.9 ms, decode ~13.3 ms (Q50 with EPF: ~17.8 ms).
-- **4 threads:** encode ~11.6 ms, decode ~7.7 ms.
+Throughput on `kodim01.png` (768×512, Q75, 141.2 KB, x86-64):
+- **4 threads:** encode ~27.4 ms, decode ~12.3 ms.
+- `landscape_2k.png` (3072×2048, 4 threads): encode ~164–272 ms (vs `cjxl -e 7` ~1.4–2.4 s), decode ~111 ms at Q65.
 
 Run the full native + sanitizer + Python test suites:
 

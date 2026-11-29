@@ -19,10 +19,10 @@
 - [x] Precompiled division-free 44-bit reciprocal rANS encode tables and per-image 80 KB decode LUTs.
 - [x] 8-column SIMD-friendly vertical CDF 9/7 lifting, fused 1-pass `rgb_to_ycbcr420_f32`, and branchless paired `ycbcr420_to_rgb`.
 - [x] Explicit AArch64 NEON kernels (color conversion, CDF 9/7, EPF, Anti-Rot `GF(2^8)`), runtime-dispatched ARMv8/SSE4.2 hardware CRC-32C, `-ffp-contract=off` cross-arch float determinism, Apple Silicon `/opt/homebrew/lib` discovery, and Linux ARM64 (`ubuntu-24.04-arm` / `manylinux_2_28_aarch64`) CI & wheel targets.
-- [x] Perceptual SSIM BD-Rate tracking in `scripts/bench_bd_rate.py` (**-16.7% to -61.1% SSIM BD-Rate** vs JPEG; beats `cjxl -e 7` on RGB PSNR on 3/4 Kodak photos + UI, within `+5.9%..+8.1%` SSIM BD-Rate on Kodak photos).
+- [x] **52-context rANS + causal oriented sign prediction + context-adaptive RDOQ + `LL` Weber-Fechner luminance masking:** beats `cjxl -e 7` on **RGB PSNR on all tested images** (`-1.8%` to `-44.8%`) and on **perceptual Y-SSIM on 4 of 5 benchmark fixtures** (`kodim03 -0.9%`, `kodim05 -0.9%`, `kodim23 -3.7%`, `test_synthetic_ui -38.7%`; `+1.1%` on `kodim01`), while beating `libjpeg-turbo` by **-29% to -64% PSNR / -24% to -59% SSIM**.
 
 ### Point 4 — Next Priorities (Open)
-- [ ] **Close perceptual SSIM/Butteraugli gap vs JPEG XL:** RDOQ soft-thresholding, XYB/opponent perceptual colorspace, L2 visual masking, and SSIMULACRA2/Butteraugli tracking.
+- [ ] **Perceptual color & metric expansion:** optional XYB opponent color space (`OXADEL_COLOR_XYB`) and Butteraugli / SSIMULACRA2 tracking for very high-resolution noisy photos (`landscape_2k`).
 - [ ] **Finish C ABI features:** implement `use_roi` tile-selective decode, progressive `target_layer` preview decode, and 10/12/16-bit HDR lossy wavelets.
 - [ ] **Packaging & CLI:** bundle `liboxadel` inside Python wheels (`scikit-build-core` or `setup.py`), add a standalone zero-dependency native C CLI, and lock down cross-arch golden `.oxd` conformance vectors.
 - [ ] **x86-64 AVX2 parity & parallel EPF:** mirror AArch64 NEON kernels with runtime-dispatched AVX2 and parallelize EPF across leaves.

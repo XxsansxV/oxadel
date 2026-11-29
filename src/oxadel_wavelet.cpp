@@ -771,20 +771,26 @@ float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma,
 
     if (b.orientation == 0) {
         // LL band: protect smooth gradients against banding while keeping step >= 1.0
-        const double mult = is_chroma ? (is_subsampled ? 0.55 : 0.75) : 0.55;
+        const double mult = is_chroma ? (is_subsampled ? 0.58 : 0.72) : 0.48;
         return static_cast<float>(std::max(1.0, base_step * mult));
     }
 
-    // Gentle CSF frequency weighting (unitary CDF 9/7 already has ~1.0 L2 norm across levels)
+    // Perceptual HVS Contrast Sensitivity Function (CSF) subband weighting:
+    // Coarser levels (L3..L5) govern 8x8+ structural contrast (<6.25% of coefficients);
+    // L1 HL/LH stays balanced for fine textures (bricks/foliage) while HH1 is coarser.
     const double high_q_blend = (quality > 75) ? std::min(1.0, (quality - 75.0) / 23.0) : 0.0;
-    const double lvl_excess = (b.level < 3) ? static_cast<double>(3 - b.level) : 0.0;
-    const double csf_scale = 1.0 + (0.14 * (1.0 - high_q_blend)) * lvl_excess;
-    double mult = (b.orientation == 3) ? (1.22 * csf_scale) : csf_scale;
+    static constexpr double kLevelCsf[6] = {1.00, 1.12, 0.94, 0.80, 0.72, 0.68};
+    const int lv = std::clamp<int>(b.level, 1, 5);
+    const double csf_scale = 1.0 + (kLevelCsf[lv] - 1.0) * (1.0 - high_q_blend);
+    const double orient_mult = (b.orientation == 3)
+        ? (1.0 + (b.level == 1 ? 0.34 : 0.16) * (1.0 - high_q_blend))
+        : 1.0;
+    double mult = csf_scale * orient_mult;
 
     if (is_chroma) {
-        // 4:2:0 chroma already has 4x fewer samples and higher RGB sensitivity per sample;
-        // 4:4:4 YCoCg-R/YCbCr chroma tolerates slightly coarser steps.
-        mult *= is_subsampled ? 0.90 : 1.30;
+        // Balanced luma/chroma allocation: improves perceptual Y-SSIM while preserving RGB PSNR
+        const double chroma_sub_mult = 1.12 - 0.12 * high_q_blend;
+        mult *= is_subsampled ? chroma_sub_mult : 1.32;
     }
 
     return static_cast<float>(std::max(1.35, base_step * mult));
@@ -796,58 +802,303 @@ int32_t compute_step_size(const SubbandRect& b, uint8_t quality, bool is_chroma)
 
 namespace {
 
-// Zero-bit causal visual masking multiplier for L1 luma detail subbands,
-// derived strictly from already-dequantized L2 parent subbands (identical on encode & decode).
-void build_l1_mask_map(const float* deq_coefs, const std::vector<SubbandRect>& bands,
-                       uint8_t quality, std::vector<float>& out_mask,
-                       uint32_t& out_mw, uint32_t& out_mh) {
+// Zero-bit causal visual masking multiplier for luma detail subbands at target_level,
+// derived strictly from already-dequantized parent subbands at (target_level + 1)
+// (bit-identical on encode & decode, zero signaling overhead).
+void build_causal_mask_map(const float* deq_coefs, const std::vector<SubbandRect>& bands,
+                           uint8_t parent_level, uint8_t quality,
+                           float smooth_boost, float tex_atten,
+                           std::vector<float>& out_mask,
+                           uint32_t& out_mw, uint32_t& out_mh) {
     out_mask.clear();
     out_mw = 0;
     out_mh = 0;
     if (!deq_coefs || quality >= 88) return;
 
-    const SubbandRect* hl2 = nullptr;
-    const SubbandRect* lh2 = nullptr;
-    const SubbandRect* hh2 = nullptr;
+    const SubbandRect* ll_band = nullptr;
+    const SubbandRect* hlp = nullptr;
+    const SubbandRect* lhp = nullptr;
+    const SubbandRect* hhp = nullptr;
     for (const auto& b : bands) {
-        if (b.level == 2) {
-            if (b.orientation == 1) hl2 = &b;
-            else if (b.orientation == 2) lh2 = &b;
-            else if (b.orientation == 3) hh2 = &b;
+        if (b.orientation == 0) ll_band = &b;
+        else if (b.level == parent_level) {
+            if (b.orientation == 1) hlp = &b;
+            else if (b.orientation == 2) lhp = &b;
+            else if (b.orientation == 3) hhp = &b;
         }
     }
-    if (!hl2 || !lh2 || !hh2 || hl2->w == 0 || hl2->h == 0) return;
+    if (!hlp || !lhp || !hhp || hlp->w == 0 || hlp->h == 0) return;
 
-    const uint32_t mw = std::min({hl2->w, lh2->w, hh2->w});
-    const uint32_t mh = std::min({hl2->h, lh2->h, hh2->h});
+    const uint32_t mw = std::min({hlp->w, lhp->w, hhp->w});
+    const uint32_t mh = std::min({hlp->h, lhp->h, hhp->h});
     if (mw == 0 || mh == 0) return;
 
     const float strength = std::min(1.0f, (88.0f - static_cast<float>(quality)) / 42.0f);
+    const float ll_inv_gain = (ll_band && ll_band->level < 16)
+        ? (1.0f / static_cast<float>(1u << ll_band->level))
+        : 0.0f;
+    const uint32_t ll_shift = (ll_band && ll_band->level >= parent_level)
+        ? static_cast<uint32_t>(ll_band->level - parent_level)
+        : 0u;
+
     out_mw = mw;
     out_mh = mh;
     out_mask.resize(static_cast<size_t>(mw) * mh);
 
     for (uint32_t py = 0; py < mh; ++py) {
-        const float* r_hl = deq_coefs + static_cast<size_t>(hl2->y + py) * hl2->total_stride + hl2->x;
-        const float* r_lh = deq_coefs + static_cast<size_t>(lh2->y + py) * lh2->total_stride + lh2->x;
-        const float* r_hh = deq_coefs + static_cast<size_t>(hh2->y + py) * hh2->total_stride + hh2->x;
+        const float* r_hl = deq_coefs + static_cast<size_t>(hlp->y + py) * hlp->total_stride + hlp->x;
+        const float* r_lh = deq_coefs + static_cast<size_t>(lhp->y + py) * lhp->total_stride + lhp->x;
+        const float* r_hh = deq_coefs + static_cast<size_t>(hhp->y + py) * hhp->total_stride + hhp->x;
+        const float* r_ll = nullptr;
+        if (ll_band && ll_band->w > 0 && ll_band->h > 0) {
+            const uint32_t ly = std::min(py >> ll_shift, ll_band->h - 1u);
+            r_ll = deq_coefs + static_cast<size_t>(ll_band->y + ly) * ll_band->total_stride + ll_band->x;
+        }
         float* mrow = out_mask.data() + static_cast<size_t>(py) * mw;
         for (uint32_t px = 0; px < mw; ++px) {
-            // Local mid-frequency texture energy (Weber-Fechner contrast masking):
-            // - Smooth regions (low E): slightly finer step (protects gradients/bokeh -> higher SSIM)
-            // - Heavy isotropic texture (high E): coarser step (masks high-freq noise -> saves bits)
             const float e = std::fabs(r_hl[px]) + std::fabs(r_lh[px]) + std::fabs(r_hh[px]);
             float mult = 1.0f;
-            if (e < 8.0f) {
-                const float smooth_t = (8.0f - e) * (1.0f / 8.0f);
-                mult = 1.0f - 0.12f * strength * smooth_t;
-            } else if (e > 28.0f) {
-                const float tex_t = std::min(1.0f, (e - 28.0f) * (1.0f / 70.0f));
-                mult = 1.0f + 0.30f * strength * tex_t;
+            if (e < 10.0f) {
+                const float smooth_t = (10.0f - e) * (1.0f / 10.0f);
+                mult = 1.0f - smooth_boost * strength * smooth_t;
+            } else if (e > 50.0f) {
+                const float tex_t = std::min(1.0f, (e - 50.0f) * (1.0f / 90.0f));
+                mult = 1.0f + tex_atten * strength * tex_t;
+            }
+            // Zero-bit causal Weber-Fechner luminance masking (XYB-like dark shadow protection)
+            if (r_ll) {
+                const uint32_t lx = std::min(px >> ll_shift, ll_band->w - 1u);
+                const float y_est = r_ll[lx] * ll_inv_gain + 128.0f;
+                const float y_norm = std::clamp(y_est * (1.0f / 255.0f), 0.0f, 1.0f);
+                const float lum_mult = 1.0f + strength * (-0.08f + 0.16f * y_norm);
+                mult *= lum_mult;
             }
             mrow[px] = mult;
         }
     }
+}
+
+inline void rdoq_scan_coords(uint8_t orientation, uint32_t bw, uint32_t bh,
+                             uint32_t idx, uint32_t& lx, uint32_t& ly) {
+    if (orientation == 1) {
+        lx = idx / bh;
+        ly = idx % bh;
+    } else {
+        ly = idx / bw;
+        lx = idx % bw;
+    }
+}
+
+// Incremental bit cost estimate for hybrid-uint magnitude symbols (matches oxadel_entropy.cpp)
+inline float approx_mag_bits(int32_t mag) {
+    static constexpr float kSmallBits[9] = {
+        0.50f, // 0
+        3.40f, // 1
+        4.60f, // 2
+        5.40f, // 3
+        6.00f, // 4
+        7.00f, // 5
+        7.00f, // 6
+        8.00f, // 7
+        8.00f  // 8
+    };
+    if (mag <= 8) return kSmallBits[mag];
+    if (mag <= 16) return 9.0f;
+    if (mag <= 32) return 10.2f;
+    if (mag <= 64) return 11.4f;
+    if (mag <= 128) return 12.6f;
+    return 14.0f;
+}
+
+inline const SubbandRect* find_parent_band_rdoq(const std::vector<SubbandRect>& bands,
+                                                const SubbandRect& b) {
+    if (b.orientation == 0) return nullptr;
+    for (const auto& cand : bands) {
+        if (cand.orientation == b.orientation && cand.level == b.level + 1) {
+            return &cand;
+        }
+    }
+    return nullptr;
+}
+
+// Estimate exact sign bit cost matching oxadel_entropy.cpp's causal sign predictor
+inline float approx_sign_bits(int32_t vl, int32_t vu, uint8_t orientation, bool is_neg) {
+    const int8_t sl = (vl > 0) ? 1 : ((vl < 0) ? -1 : 0);
+    const int8_t su = (vu > 0) ? 1 : ((vu < 0) ? -1 : 0);
+    if (sl == 0 && su == 0) return 1.0f; // raw sign bit
+
+    const int8_t actual = is_neg ? -1 : 1;
+    int8_t pred = 1;
+    int strength = 0; // 0: raw, 1: conflict, 2: lp_only, 3: hp_only, 4: hp_agree
+    if (orientation == 1) {
+        const int8_t hp = static_cast<int8_t>(-sl);
+        const int8_t lp = su;
+        if (hp != 0 && lp == hp) { pred = hp; strength = 4; }
+        else if (hp != 0 && lp == 0) { pred = hp; strength = 3; }
+        else if (hp == 0 && lp != 0) { pred = lp; strength = 2; }
+        else { pred = hp; strength = 1; }
+    } else if (orientation == 2) {
+        const int8_t hp = static_cast<int8_t>(-su);
+        const int8_t lp = sl;
+        if (hp != 0 && lp == hp) { pred = hp; strength = 4; }
+        else if (hp != 0 && lp == 0) { pred = hp; strength = 3; }
+        else if (hp == 0 && lp != 0) { pred = lp; strength = 2; }
+        else { pred = hp; strength = 1; }
+    } else {
+        const int8_t hp1 = static_cast<int8_t>(-sl);
+        const int8_t hp2 = static_cast<int8_t>(-su);
+        if (hp1 != 0 && hp2 == hp1) { pred = hp1; strength = 4; }
+        else if (hp1 != 0 && hp2 == 0) { pred = hp1; strength = 3; }
+        else if (hp1 == 0 && hp2 != 0) { pred = hp2; strength = 3; }
+        else return 1.0f;
+    }
+
+    const bool match = (actual == pred);
+    switch (strength) {
+        case 4: return match ? 0.12f : 3.60f; // ~92-96% accurate
+        case 3: return match ? 0.22f : 2.90f; // ~86-92% accurate
+        case 2: return match ? 0.50f : 1.75f; // ~70-78% accurate
+        default: return match ? 0.65f : 1.45f;
+    }
+}
+
+// Single-pass context-adaptive & sign-prediction-aware 4x4 RDOQ for a detail subband.
+// Uses causal quantized neighbors (left/up/parent) + sign predictor cost to match actual rANS bit cost.
+double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantized,
+                                 float* deq_buf, const SubbandRect& b,
+                                 const SubbandRect* parent,
+                                 float base_band_step,
+                                 const float* mask_map, uint32_t mask_w, uint32_t mask_h,
+                                 float c_lam) {
+    double band_sse = 0.0;
+    const uint32_t nbx = (b.w + 3u) / 4u;
+    const uint32_t nby = (b.h + 3u) / 4u;
+    const size_t stride = b.total_stride;
+    std::vector<uint8_t> blk_nz(static_cast<size_t>(nbx) * nby, 0);
+
+    for (uint32_t by = 0; by < nby; ++by) {
+        const uint32_t y0 = by * 4u;
+        const uint32_t bh = std::min<uint32_t>(4u, b.h - y0);
+        for (uint32_t bx = 0; bx < nbx; ++bx) {
+            const uint32_t x0 = bx * 4u;
+            const uint32_t bw = std::min<uint32_t>(4u, b.w - x0);
+            const uint32_t blk_px = bw * bh;
+
+            float vals[16];
+            float steps[16];
+            int32_t qs[16];
+            size_t offs[16];
+            float mag1_bits[16];
+            int last_nz = -1;
+
+            // 1. Causal context-adaptive + sign-prediction-aware per-coefficient RDOQ
+            for (uint32_t idx = 0; idx < blk_px; ++idx) {
+                uint32_t lx = 0, ly = 0;
+                rdoq_scan_coords(b.orientation, bw, bh, idx, lx, ly);
+                const uint32_t x = x0 + lx;
+                const uint32_t y = y0 + ly;
+                const size_t off = static_cast<size_t>(b.y + y) * stride + (b.x + x);
+                offs[idx] = off;
+                const float v = coefficients[off];
+                float lstep = base_band_step;
+                if (mask_map) {
+                    const uint32_t px = std::min(x >> 1, mask_w - 1u);
+                    const uint32_t py = std::min(y >> 1, mask_h - 1u);
+                    lstep = std::max(1.35f, base_band_step * mask_map[static_cast<size_t>(py) * mask_w + px]);
+                }
+                vals[idx] = v;
+                steps[idx] = lstep;
+
+                const int32_t vl = (x > 0) ? out_quantized[off - 1] : 0;
+                const int32_t vu = (y > 0) ? out_quantized[off - stride] : 0;
+                uint8_t nb_nz = static_cast<uint8_t>((vl != 0 ? 1u : 0u) + (vu != 0 ? 1u : 0u));
+                if (parent && parent->w > 0 && parent->h > 0) {
+                    const uint32_t px = std::min(x >> 1, parent->w - 1u);
+                    const uint32_t py = std::min(y >> 1, parent->h - 1u);
+                    if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)] != 0) {
+                        nb_nz = std::min<uint8_t>(2u, static_cast<uint8_t>(nb_nz + 1u));
+                    }
+                }
+
+                const float sign_cost = approx_sign_bits(vl, vu, b.orientation, v < 0.0f);
+                const float mag1_delta = ((nb_nz == 0) ? 3.40f : ((nb_nz == 1) ? 1.55f : 0.75f)) + sign_cost;
+                mag1_bits[idx] = mag1_delta;
+
+                const float av = std::fabs(v);
+                int32_t mag = static_cast<int32_t>(av / lstep + 0.5f);
+                if (mag > 0) {
+                    const float e_keep = av - static_cast<float>(mag) * lstep;
+                    const float e_drop = av - static_cast<float>(mag - 1) * lstep;
+                    const float delta_d = e_drop * e_drop - e_keep * e_keep;
+                    const float delta_r = (mag == 1)
+                        ? mag1_delta
+                        : (approx_mag_bits(mag) - approx_mag_bits(mag - 1));
+                    if (delta_d < c_lam * lstep * lstep * delta_r) {
+                        --mag;
+                    }
+                }
+                const int32_t qv = (mag == 0) ? 0 : ((v < 0.0f) ? -mag : mag);
+                qs[idx] = qv;
+                out_quantized[off] = qv;
+                if (qv != 0) last_nz = static_cast<int>(idx);
+            }
+
+            // 2. Context-aware trailing-nonzero & isolated-block RDO pruning
+            uint8_t nb_blk = static_cast<uint8_t>(
+                ((bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0) +
+                ((by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0));
+            if (parent && parent->w > 0 && parent->h > 0) {
+                const uint32_t px = std::min((bx * 4u) >> 1, parent->w - 1u);
+                const uint32_t py = std::min((by * 4u) >> 1, parent->h - 1u);
+                if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)] != 0) {
+                    nb_blk = std::min<uint8_t>(2u, static_cast<uint8_t>(nb_blk + 1u));
+                }
+            }
+
+            while (last_nz >= 0) {
+                int prev_nz = -1;
+                for (int k = last_nz - 1; k >= 0; --k) {
+                    if (qs[k] != 0) {
+                        prev_nz = k;
+                        break;
+                    }
+                }
+                const int32_t mag = std::abs(qs[last_nz]);
+                const float av = std::fabs(vals[last_nz]);
+                const float s = steps[last_nz];
+                const float e_keep = av - static_cast<float>(mag) * s;
+                const float delta_d = av * av - e_keep * e_keep;
+
+                const float coef_bits = (mag == 1) ? mag1_bits[last_nz] : approx_mag_bits(mag);
+                float saved_bits = coef_bits;
+                if (prev_nz >= 0) {
+                    saved_bits += 0.50f * static_cast<float>(last_nz - prev_nz - 1) + 0.45f;
+                } else {
+                    const float sig_cost = (nb_blk == 0) ? 3.20f : ((nb_blk == 1) ? 1.80f : 1.00f);
+                    saved_bits += 0.50f * static_cast<float>(last_nz) + sig_cost;
+                }
+                if (delta_d < c_lam * s * s * saved_bits) {
+                    qs[last_nz] = 0;
+                    out_quantized[offs[last_nz]] = 0;
+                    last_nz = prev_nz;
+                } else {
+                    break;
+                }
+            }
+
+            if (last_nz >= 0) blk_nz[static_cast<size_t>(by) * nbx + bx] = 1;
+
+            // 3. Write dequantized values and accumulate exact Parseval SSE
+            for (uint32_t idx = 0; idx < blk_px; ++idx) {
+                const size_t off = offs[idx];
+                const float recon = static_cast<float>(qs[idx]) * steps[idx];
+                if (deq_buf) deq_buf[off] = recon;
+                const double err = static_cast<double>(vals[idx]) - static_cast<double>(recon);
+                band_sse += err * err;
+            }
+        }
+    }
+    return band_sse;
 }
 
 } // namespace
@@ -859,12 +1110,11 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
     if (!coefficients || !out_quantized) return 0.0;
     double total_sse = 0.0;
 
-    // Need a local dequantized buffer if visual masking is active on L1 luma and caller didn't supply one
+    // Need a local dequantized buffer if visual masking is active on L1/L2 luma and caller didn't supply one
     std::vector<float> local_deq;
     float* deq_buf = out_dequantized;
     const bool use_masking = (!is_chroma && quality < 88);
     if (use_masking && !deq_buf && !bands.empty()) {
-        // Compute full buffer size from band layout
         uint32_t max_w = 0, max_h = 0;
         for (const auto& b : bands) {
             max_w = std::max(max_w, b.x + b.w);
@@ -875,8 +1125,8 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
     }
 
     std::vector<float> l1_mask;
-    uint32_t mask_w = 0, mask_h = 0;
-    bool mask_built = false;
+    uint32_t l1_mw = 0, l1_mh = 0;
+    bool l1_mask_built = false;
 
     for (const auto& b : bands) {
         const float step = compute_step_size_f(b, quality, is_chroma, is_subsampled);
@@ -898,87 +1148,34 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
                     total_sse += err * err;
                 }
             }
-        } else if (use_masking && b.level == 1) {
-            if (!mask_built) {
-                build_l1_mask_map(deq_buf, bands, quality, l1_mask, mask_w, mask_h);
-                mask_built = true;
+            continue;
+        }
+
+        const float* mask_ptr = nullptr;
+        uint32_t mw = 0, mh = 0;
+        if (use_masking && b.level == 1) {
+            if (!l1_mask_built) {
+                build_causal_mask_map(deq_buf, bands, 2, quality, 0.10f, 0.18f, l1_mask, l1_mw, l1_mh);
+                l1_mask_built = true;
             }
             if (!l1_mask.empty()) {
-                for (uint32_t y = 0; y < b.h; ++y) {
-                    const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                    const float* src_row = coefficients + off;
-                    int32_t* dst_row = out_quantized + off;
-                    float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
-                    const uint32_t py = std::min(y >> 1, mask_h - 1);
-                    const float* mrow = l1_mask.data() + static_cast<size_t>(py) * mask_w;
-                    for (uint32_t x = 0; x < b.w; ++x) {
-                        const uint32_t px = std::min(x >> 1, mask_w - 1);
-                        const float lstep = std::max(1.35f, step * mrow[px]);
-                        const float inv_lstep = 1.0f / lstep;
-                        const float dz = 0.625f * lstep;
-                        const float v = src_row[x];
-                        const float av = std::fabs(v);
-                        int32_t q = 0;
-                        if (av > dz) {
-                            const int32_t mag = static_cast<int32_t>((av - dz) * inv_lstep) + 1;
-                            q = (v < 0.0f) ? -mag : mag;
-                        }
-                        dst_row[x] = q;
-                        const float recon = static_cast<float>(q) * lstep;
-                        if (deq_row) deq_row[x] = recon;
-                        const double err = static_cast<double>(v) - static_cast<double>(recon);
-                        total_sse += err * err;
-                    }
-                }
-                continue;
-            }
-            // Fallthrough if no L2 parent exists (tiny tile)
-            const float inv_step = 1.0f / step;
-            const float dz = 0.625f * step;
-            for (uint32_t y = 0; y < b.h; ++y) {
-                const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                const float* src_row = coefficients + off;
-                int32_t* dst_row = out_quantized + off;
-                float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
-                for (uint32_t x = 0; x < b.w; ++x) {
-                    const float v = src_row[x];
-                    const float av = std::fabs(v);
-                    int32_t q = 0;
-                    if (av > dz) {
-                        const int32_t mag = static_cast<int32_t>((av - dz) * inv_step) + 1;
-                        q = (v < 0.0f) ? -mag : mag;
-                    }
-                    dst_row[x] = q;
-                    const float recon = static_cast<float>(q) * step;
-                    if (deq_row) deq_row[x] = recon;
-                    const double err = static_cast<double>(v) - static_cast<double>(recon);
-                    total_sse += err * err;
-                }
-            }
-        } else {
-            const float inv_step = 1.0f / step;
-            const float dz = 0.625f * step;
-            for (uint32_t y = 0; y < b.h; ++y) {
-                const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                const float* src_row = coefficients + off;
-                int32_t* dst_row = out_quantized + off;
-                float* deq_row = deq_buf ? (deq_buf + off) : nullptr;
-                for (uint32_t x = 0; x < b.w; ++x) {
-                    const float v = src_row[x];
-                    const float av = std::fabs(v);
-                    int32_t q = 0;
-                    if (av > dz) {
-                        const int32_t mag = static_cast<int32_t>((av - dz) * inv_step) + 1;
-                        q = (v < 0.0f) ? -mag : mag;
-                    }
-                    dst_row[x] = q;
-                    const float recon = static_cast<float>(q) * step;
-                    if (deq_row) deq_row[x] = recon;
-                    const double err = static_cast<double>(v) - static_cast<double>(recon);
-                    total_sse += err * err;
-                }
+                mask_ptr = l1_mask.data();
+                mw = l1_mw;
+                mh = l1_mh;
             }
         }
+
+        // Level-aware RDOQ Lagrangian weight (gentle on structural L3..5, stronger on sparse L1/HH1)
+        float band_lam = is_chroma ? 0.060f : 0.050f;
+        if (!is_chroma) {
+            if (b.level >= 3) band_lam = 0.030f;
+            else if (b.level == 2) band_lam = 0.048f;
+            else band_lam = (b.orientation == 3) ? 0.075f : 0.062f;
+        }
+
+        const SubbandRect* parent = find_parent_band_rdoq(bands, b);
+        total_sse += quantize_detail_band_rdoq(coefficients, out_quantized, deq_buf, b,
+                                               parent, step, mask_ptr, mw, mh, band_lam);
     }
 
     return total_sse;
@@ -991,31 +1188,39 @@ void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,
 
     const bool use_masking = (!is_chroma && quality < 88);
     std::vector<float> l1_mask;
-    uint32_t mask_w = 0, mask_h = 0;
-    bool mask_built = false;
+    uint32_t l1_mw = 0, l1_mh = 0;
+    bool l1_mask_built = false;
 
     for (const auto& b : bands) {
         const float step = compute_step_size_f(b, quality, is_chroma, is_subsampled);
+        const float* mask_ptr = nullptr;
+        uint32_t mw = 0, mh = 0;
         if (use_masking && b.level == 1) {
-            if (!mask_built) {
-                build_l1_mask_map(out_coefficients, bands, quality, l1_mask, mask_w, mask_h);
-                mask_built = true;
+            if (!l1_mask_built) {
+                build_causal_mask_map(out_coefficients, bands, 2, quality, 0.10f, 0.18f, l1_mask, l1_mw, l1_mh);
+                l1_mask_built = true;
             }
             if (!l1_mask.empty()) {
-                for (uint32_t y = 0; y < b.h; ++y) {
-                    const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                    const int32_t* src_row = quantized + off;
-                    float* dst_row = out_coefficients + off;
-                    const uint32_t py = std::min(y >> 1, mask_h - 1);
-                    const float* mrow = l1_mask.data() + static_cast<size_t>(py) * mask_w;
-                    for (uint32_t x = 0; x < b.w; ++x) {
-                        const uint32_t px = std::min(x >> 1, mask_w - 1);
-                        const float lstep = std::max(1.35f, step * mrow[px]);
-                        dst_row[x] = static_cast<float>(src_row[x]) * lstep;
-                    }
-                }
-                continue;
+                mask_ptr = l1_mask.data();
+                mw = l1_mw;
+                mh = l1_mh;
             }
+        }
+
+        if (mask_ptr) {
+            for (uint32_t y = 0; y < b.h; ++y) {
+                const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;
+                const int32_t* src_row = quantized + off;
+                float* dst_row = out_coefficients + off;
+                const uint32_t py = std::min(y >> 1, mh - 1);
+                const float* mrow = mask_ptr + static_cast<size_t>(py) * mw;
+                for (uint32_t x = 0; x < b.w; ++x) {
+                    const uint32_t px = std::min(x >> 1, mw - 1);
+                    const float lstep = std::max(1.35f, step * mrow[px]);
+                    dst_row[x] = static_cast<float>(src_row[x]) * lstep;
+                }
+            }
+            continue;
         }
         for (uint32_t y = 0; y < b.h; ++y) {
             const size_t off = static_cast<size_t>(b.y + y) * b.total_stride + b.x;

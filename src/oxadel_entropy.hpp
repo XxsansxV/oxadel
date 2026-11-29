@@ -20,8 +20,8 @@
 
 namespace oxadel::entropy {
 
-constexpr int kNumContexts = 20;
-constexpr int kAlphabetSize = 25;
+constexpr int kNumContexts = 52;
+constexpr int kAlphabetSize = 28;
 
 struct Token {
     uint8_t symbol;

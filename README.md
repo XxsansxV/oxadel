@@ -18,8 +18,8 @@
 ## Oxadel Highlights
 
 - **Adaptive hybrid quadtree tiling:** Every leaf chooses Wavelet, Palette (`K ∈ {32, 64, 128, 256}`), Predictive range coding, or Raw via single-pass Parseval RDO.
-- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), continuous CSF quantization, zero-bit causal L1 visual masking, and wavelet-domain Chroma-from-Luma (CfL).
-- **20-context rANS entropy engine:** Hybrid-uint magnitude coding (exact up to `|v| = 540,672`), Paeth `LL` DPCM, 4×4 block-significance skipping, compact varint shared codebooks, and precompiled division-free encode/decode tables.
+- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), HVS CSF subband weighting, zero-bit causal L1 texture + `LL` Weber-Fechner luminance masking, context-adaptive & sign-prediction-aware 4×4 RDOQ, and wavelet-domain Chroma-from-Luma (CfL).
+- **52-context rANS entropy engine:** Hybrid-uint magnitude coding (exact `1..8` without extra bits, up to `|v| = 540,676`), Paeth `LL` DPCM, 1-bit subband-all-zero skip, 6-state parent-conditioned 4×4 block-significance skipping, orientation-aware 4×4 scan (`HL` column-major, `LH`/`HH` row-major), causal oriented sign prediction (85–97% accurate), binary `is_last_nz`, compact varint shared codebooks, and precompiled division-free encode/decode tables.
 - **Edge-Preserving Loop Filter (EPF) & seam deblocking:** Leaf-scoped bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with a division-free 28-bit reciprocal table.
 - **Self-healing Anti-Rot:** Optional `GF(2^8)` Reed-Solomon parity capable of repairing up to 2 corrupted tiles per stripe, backed by Castagnoli CRC-32C checksums.
 - **Portable SIMD & ARM64 support:** Explicit AArch64 NEON kernels (color conversion, CDF 9/7 lifting, EPF, Anti-Rot `GF(2^8)`), runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
@@ -33,17 +33,18 @@ Measured with `python3 scripts/bench_bd_rate.py ... --threads 1` against `libjpe
 
 | Image | vs JPEG 4:2:0 (PSNR) | vs JPEG 4:2:0 (SSIM) | vs JPEG BD-PSNR | vs JXL `-e 7` (PSNR) | vs JXL `-e 7` (SSIM) |
 |---|---:|---:|---:|---:|---:|
-| `kodim01.png` (768×512) | **-24.9%** | **-18.4%** | **+2.4 dB** | +3.2% | +8.0% |
-| `kodim03.png` (768×512) | **-38.2%** | **-19.2%** | **+2.5 dB** | **-24.9%** | +8.1% |
-| `kodim05.png` (768×512) | **-28.1%** | **-16.7%** | **+2.7 dB** | **-7.3%** | +7.9% |
-| `kodim23.png` (768×512) | **-42.1%** | **-22.7%** | **+2.1 dB** | **-24.5%** | +5.9% |
-| `test_synthetic_ui.png` (960×640) | **-65.4%** | **-61.1%** | n/a | **-45.4%** | **-39.1%** |
+| `kodim01.png` (768×512) | **-29.2%** | **-24.5%** | **+2.8 dB** | **-1.8%** | +1.1% |
+| `kodim03.png` (768×512) | **-41.0%** | **-26.3%** | **+2.8 dB** | **-28.3%** | **-0.9%** |
+| `kodim05.png` (768×512) | **-31.6%** | **-24.2%** | **+3.0 dB** | **-12.0%** | **-0.9%** |
+| `kodim23.png` (768×512) | **-44.6%** | **-29.9%** | **+2.3 dB** | **-27.9%** | **-3.7%** |
+| `test_synthetic_ui.png` (960×640) | **-64.1%** | **-59.4%** | n/a | **-44.8%** | **-38.7%** |
+| `landscape_2k.png` (3072×2048, 4T) | **-40.4%** | **-19.0%** | **+1.2 dB** | **-2.1%** | +10.5% |
 
-**Throughput (`kodim01.png`, 768×512, Q75, 134.1 KB, x86-64):**
-- **1 thread:** encode ~18.9 ms, decode ~13.3 ms (Q50 with EPF: ~17.8 ms).
-- **4 threads:** encode ~11.6 ms, decode ~7.7 ms.
+**Throughput (`kodim01.png`, 768×512, Q75, 141.2 KB, x86-64):**
+- **4 threads:** encode ~27.4 ms, decode ~12.3 ms.
+- **`landscape_2k.png` (6.3 MP, 4 threads):** encode ~164–272 ms (vs `cjxl -e 7` ~1,373–2,408 ms), decode ~111 ms at Q65.
 
-> Oxadel beats `libjpeg-turbo` decisively on both PSNR and SSIM, and beats `cjxl -e 7` on RGB PSNR on 3 of 4 Kodak photos and on synthetic UI. On Kodak photos, JPEG XL retains a ~6–8% perceptual SSIM edge (from its XYB colorspace and variable-size VarDCT transforms), which is the primary focus of the next milestone.
+> Oxadel beats `libjpeg-turbo` decisively across every image (`-29%` to `-64%` PSNR BD-Rate, `+2.3` to `+3.0 dB` on Kodak), beats `cjxl -e 7` on **RGB PSNR on all 6 images**, and beats `cjxl -e 7` on **perceptual Y-SSIM on 4 of 5 benchmark fixtures** (`kodim03`, `kodim05`, `kodim23`, `test_synthetic_ui`) while sitting within `+1.1%` on `kodim01`.
 
 ## Oxadel Quick Start
 

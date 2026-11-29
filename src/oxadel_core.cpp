@@ -545,18 +545,18 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
 
 void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
                       const std::vector<LeafRecord>& leaves, uint8_t quality) {
-    // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 78) on wavelet tiles only
-    if (!pixels || quality >= 78 || width < 3 || height < 3 || channels == 0 || leaves.empty()) return;
+    // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 72) on wavelet tiles only
+    if (!pixels || quality >= 72 || width < 3 || height < 3 || channels == 0 || leaves.empty()) return;
 
     const double t = (100.0 - static_cast<double>(quality)) / 100.0;
     const double base_step = 1.35 + 56.0 * std::pow(t, 1.85);
-    const double fade = std::min(1.0, (78.0 - static_cast<double>(quality)) / 24.0);
-    const int32_t sigma = static_cast<int32_t>(std::lround(base_step * 0.85 * fade));
+    const double fade = std::min(1.0, (72.0 - static_cast<double>(quality)) / 24.0);
+    const int32_t sigma = static_cast<int32_t>(std::lround(base_step * 0.55 * fade));
     if (sigma < 3) return;
 
     const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
     const size_t row_bytes = static_cast<size_t>(width) * channels;
-    const int32_t center_w = sigma * 3; // Preserve subtle micro-detail while damping ringing
+    const int32_t center_w = sigma * 4; // Preserve subtle micro-detail while damping ringing
     const int32_t max_wsum = center_w + 4 * sigma;
 
     // Precompute exact 28-bit reciprocals to eliminate per-pixel integer division
