@@ -23,9 +23,8 @@
 
 ---
 
-## Point 4 — Active Next Priorities
-
-- [ ] **Perceptual color & metric expansion:** optional XYB opponent color space (`OXADEL_COLOR_XYB`) and Butteraugli / SSIMULACRA2 tracking to close the remaining high-res Y-SSIM gap (`+5%` to `+34%` on 6–68 MP scenery).
-- [ ] **Finish C ABI features:** implement `use_roi` tile-selective decode, progressive `target_layer` preview decode, and 10/12/16-bit HDR lossy wavelets.
-- [ ] **Packaging & native CLI:** bundle `liboxadel` inside Python wheels (`scikit-build-core` or CMake build hook), add a standalone zero-dependency native C CLI, and lock down cross-arch golden `.oxd` conformance vectors.
-- [ ] **x86-64 AVX2 parity:** add runtime-dispatched AVX2 kernels for wavelet lifting and color conversion mirroring AArch64 NEON.
+### Point 4 — Perceptual XYB, Full C ABI, Native Packaging & x86-64 AVX2 Parity
+- [x] **Perceptual color & metric expansion:** added `OXADEL_COLOR_XYB` cube-root opsin perceptual color space (`src/oxadel_color.cpp`, `src/oxadel_c.cpp`, Python API & `--color-space xyb` CLI) plus 4-scale Y-MS-SSIM tracking (`--ms-ssim`) in `scripts/bench_bd_rate.py`, cutting `landscape_2k` Y-SSIM gap vs `cjxl -e 7` to `+2.5%` at 1.5× faster decode (`kodim03` `-3.5%` SSIM).
+- [x] **Complete declared C ABI surface:** implemented tile-selective `use_roi` decode (19.2× faster 1080p crop decode on 68.1 MP at 39.7 ms), progressive `target_layer` preview decode, cooperative `is_cancelled` / `on_progress` callbacks, and 16-bit HDR lossy float CDF 9/7 wavelets.
+- [x] **Packaging, native CLI & conformance:** added self-contained `setup.py` CMake wheel hook bundling `liboxadel` (`py3-none-<platform>` wheels), standalone zero-dependency native C CLI (`tools/oxadel_cli.c` → `oxadel-cli` supporting 8/16-bit PGM/PPM/PAM), and deterministic conformance suite (`tests/cpp/test_oxadel_conformance.cpp`).
+- [x] **Runtime-dispatched x86-64 AVX2 SIMD parity:** added CPUID + XGETBV-guarded `src/oxadel_simd_avx2.cpp` (baseline binary remains portable SSE2; strict non-FMA `-ffp-contract=off` verified bit-identical to scalar/SSE2 via `oxadel_simd_parity`): `GF(2^8)` Anti-Rot **7.2×**, YCoCg-R **6.1×**, RGB→YCbCr420 **4.6×**, YCbCr420→RGB **3.6–3.8×**, RGB EPF **3.5×**, and CDF 9/7 lifting — delivering **23–31% faster** end-to-end high-res decode (`68.1 MP` in `763 ms`, **89 MP/s**).

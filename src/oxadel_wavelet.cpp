@@ -3,6 +3,7 @@
  */
 
 #include "oxadel_wavelet.hpp"
+#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -90,6 +91,12 @@ void lift53_inverse_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* s
 
 void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scratch_d) {
     if (len <= 1) return;
+#if defined(OXADEL_ENABLE_AVX2)
+    if (len >= 16 && oxadel::simd::has_avx2()) {
+        oxadel::simd::lift97_forward_1d_avx2(line, len, scratch_s, scratch_d);
+        return;
+    }
+#endif
     const size_t n_even = (len + 1) / 2;
     const size_t n_odd  = len / 2;
 
@@ -173,6 +180,12 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 
 void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scratch_d) {
     if (len <= 1) return;
+#if defined(OXADEL_ENABLE_AVX2)
+    if (len >= 16 && oxadel::simd::has_avx2()) {
+        oxadel::simd::lift97_inverse_1d_avx2(line, len, scratch_s, scratch_d);
+        return;
+    }
+#endif
     const size_t n_even = (len + 1) / 2;
     const size_t n_odd  = len / 2;
 
@@ -260,6 +273,12 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
                              float* scratch_s8, float* scratch_d8) {
     if (cur_h <= 1) return;
+#if defined(OXADEL_ENABLE_AVX2)
+    if (oxadel::simd::has_avx2()) {
+        oxadel::simd::lift97_forward_8col_avx2(coefs, width, cur_h, x0, scratch_s8, scratch_d8);
+        return;
+    }
+#endif
     const size_t n_even = (cur_h + 1) / 2;
     const size_t n_odd  = cur_h / 2;
 
@@ -347,6 +366,12 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
 void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
                              float* scratch_s8, float* scratch_d8) {
     if (cur_h <= 1) return;
+#if defined(OXADEL_ENABLE_AVX2)
+    if (oxadel::simd::has_avx2()) {
+        oxadel::simd::lift97_inverse_8col_avx2(coefs, width, cur_h, x0, scratch_s8, scratch_d8);
+        return;
+    }
+#endif
     const size_t n_even = (cur_h + 1) / 2;
     const size_t n_odd  = cur_h / 2;
 

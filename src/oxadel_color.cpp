@@ -3,6 +3,7 @@
  */
 
 #include "oxadel_color.hpp"
+#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +25,11 @@ void rgb_to_ycocg_r(const uint8_t* rgb, size_t num_pixels, uint8_t channels,
     if (!rgb || !y_plane || !co_plane || !cg_plane) return;
 
     size_t i = 0;
-#if defined(OXADEL_NEON)
+#if defined(OXADEL_ENABLE_AVX2)
+    if ((channels == 3 || channels == 4) && num_pixels >= 16 && oxadel::simd::has_avx2()) {
+        i = oxadel::simd::rgb_to_ycocg_r_avx2(rgb, num_pixels, channels, y_plane, co_plane, cg_plane, alpha_plane);
+    }
+#elif defined(OXADEL_NEON)
     if (channels == 3 || channels == 4) {
         auto lift8 = [](uint8x8_t r8, uint8x8_t g8, uint8x8_t b8,
                         int16_t* yd, int16_t* cod, int16_t* cgd) {
@@ -91,7 +96,11 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
     if (!rgb || !y_plane || !co_plane || !cg_plane) return;
 
     size_t i = 0;
-#if defined(OXADEL_NEON)
+#if defined(OXADEL_ENABLE_AVX2)
+    if ((channels == 3 || (channels == 4 && alpha_plane != nullptr)) && num_pixels >= 16 && oxadel::simd::has_avx2()) {
+        i = oxadel::simd::ycocg_r_to_rgb_avx2(y_plane, co_plane, cg_plane, alpha_plane, num_pixels, channels, rgb);
+    }
+#elif defined(OXADEL_NEON)
     if (channels == 3 || (channels == 4 && alpha_plane != nullptr)) {
         auto inv8 = [](const int16_t* ys, const int16_t* cos, const int16_t* cgs,
                        uint8x8_t& r8, uint8x8_t& g8, uint8x8_t& b8) {
@@ -272,7 +281,12 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
 
         const uint32_t full_cx = width / 2;
         uint32_t cx = 0;
-#if defined(OXADEL_NEON)
+#if defined(OXADEL_ENABLE_AVX2)
+        if ((channels == 3 || channels == 4) && full_cx >= 8 && oxadel::simd::has_avx2()) {
+            cx = oxadel::simd::rgb_to_ycbcr420_f32_rowpair_avx2(
+                src0, src1, has_y1, channels, full_cx, yd0, yd1, ad0, ad1, cbd, crd);
+        }
+#elif defined(OXADEL_NEON)
         if (channels == 3 || channels == 4) {
             const float32x4_t v_yr = vdupq_n_f32(0.299000f);
             const float32x4_t v_yg = vdupq_n_f32(0.587000f);
@@ -440,7 +454,15 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
         // Branchless paired interior: (c = 2*cx + 1, c + 1 = 2*cx + 2)
         const uint32_t max_cx = (width >= 3) ? ((width - 1) / 2) : 0;
         uint32_t cx = 0;
-#if defined(OXADEL_NEON)
+#if defined(OXADEL_ENABLE_AVX2)
+        if ((channels == 3 || (channels == 4 && a_row != nullptr)) && cw > 1 && oxadel::simd::has_avx2()) {
+            const uint32_t avx_cx_end = std::min(max_cx, cw - 1);
+            if (avx_cx_end >= 8) {
+                cx = oxadel::simd::ycbcr420_to_rgb_row_avx2(
+                    y_row, cb_nr, cb_fr, cr_nr, cr_fr, a_row, channels, avx_cx_end, row_dst);
+            }
+        }
+#elif defined(OXADEL_NEON)
         if ((channels == 3 || (channels == 4 && a_row != nullptr)) && cw > 1) {
             const uint32_t neon_cx_end = std::min(max_cx, cw - 1);
             const uint16x8_t v_three = vdupq_n_u16(3);
@@ -603,6 +625,129 @@ void cfl_inverse(const uint8_t* y_plane, const int16_t* residual, int16_t alpha,
         const int32_t pred = (static_cast<int32_t>(alpha) * (static_cast<int32_t>(y_plane[i]) - 128)) >> 8;
         const int32_t c = static_cast<int32_t>(residual[i]) + pred;
         c_plane[i] = static_cast<uint8_t>(std::clamp<int32_t>(c, 0, 255));
+    }
+}
+
+// ============================================================================
+// 4. Perceptual Cube-Root Opsin XYB Color Space (4:4:4 Lossy)
+// ============================================================================
+
+namespace {
+
+struct XybLuts {
+    float srgb_to_lin[256];
+    uint8_t lin_to_srgb[8192];
+
+    XybLuts() {
+        for (int i = 0; i < 256; ++i) {
+            const double u = static_cast<double>(i) / 255.0;
+            const double lin = (u <= 0.04045)
+                ? (u / 12.92)
+                : std::pow((u + 0.055) / 1.055, 2.4);
+            srgb_to_lin[i] = static_cast<float>(lin);
+        }
+        for (int i = 0; i < 8192; ++i) {
+            const double lin = static_cast<double>(i) / 8191.0;
+            const double s = (lin <= 0.0031308)
+                ? (lin * 12.92)
+                : (1.055 * std::pow(lin, 1.0 / 2.4) - 0.055);
+            const long v = std::lround(s * 255.0);
+            lin_to_srgb[i] = static_cast<uint8_t>(std::clamp<long>(v, 0L, 255L));
+        }
+    }
+};
+
+const XybLuts& xyb_luts() {
+    static const XybLuts kLuts;
+    return kLuts;
+}
+
+static constexpr float kXybBias = 0.0037930732552754493f;
+static constexpr float kXybBiasCbrt = 0.155954201f;
+static constexpr float kXybYOffset = 0.42265f;
+static constexpr float kXybYScale = 300.0f;
+static constexpr float kXybXScale = 1200.0f;
+static constexpr float kXybBScale = 180.0f;
+
+} // namespace
+
+void rgb_to_xyb_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
+                    float* y_plane, float* x_plane, float* b_plane, uint8_t* alpha_plane) {
+    if (!rgb || !y_plane || !x_plane || !b_plane || channels < 3) return;
+    const float* to_lin = xyb_luts().srgb_to_lin;
+
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* row = rgb + static_cast<size_t>(y) * row_stride;
+        const size_t dst_row = static_cast<size_t>(y) * width;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t* px = row + static_cast<size_t>(x) * channels;
+            const float r = to_lin[px[0]];
+            const float g = to_lin[px[1]];
+            const float b = to_lin[px[2]];
+
+            const float ops_l = 0.30f * r + 0.622f * g + 0.078f * b + kXybBias;
+            const float ops_m = 0.23f * r + 0.692f * g + 0.078f * b + kXybBias;
+            const float ops_s = 0.24342268924547819f * r + 0.20476744424496821f * g + 0.55180986650955360f * b + kXybBias;
+
+            const float lc = std::cbrtf(ops_l) - kXybBiasCbrt;
+            const float mc = std::cbrtf(ops_m) - kXybBiasCbrt;
+            const float sc = std::cbrtf(ops_s) - kXybBiasCbrt;
+
+            const float yv = 0.5f * (lc + mc);
+            const float xv = 0.5f * (lc - mc);
+            const float bv = sc - yv;
+
+            y_plane[dst_row + x] = (yv - kXybYOffset) * kXybYScale;
+            x_plane[dst_row + x] = xv * kXybXScale;
+            b_plane[dst_row + x] = bv * kXybBScale;
+            if (alpha_plane && channels == 4) {
+                alpha_plane[dst_row + x] = px[3];
+            }
+        }
+    }
+}
+
+void xyb_to_rgb_f32(const float* y_plane, const float* x_plane, const float* b_plane,
+                    const uint8_t* alpha_plane, uint32_t width, uint32_t height, uint8_t channels,
+                    uint8_t* rgb, size_t row_stride) {
+    if (!y_plane || !x_plane || !b_plane || !rgb || channels < 3) return;
+    const uint8_t* to_srgb = xyb_luts().lin_to_srgb;
+    constexpr float kInvY = 1.0f / kXybYScale;
+    constexpr float kInvX = 1.0f / kXybXScale;
+    constexpr float kInvB = 1.0f / kXybBScale;
+
+    for (uint32_t y = 0; y < height; ++y) {
+        const size_t src_row = static_cast<size_t>(y) * width;
+        uint8_t* dst = rgb + static_cast<size_t>(y) * row_stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const float yv = y_plane[src_row + x] * kInvY + kXybYOffset;
+            const float xv = x_plane[src_row + x] * kInvX;
+            const float bv = b_plane[src_row + x] * kInvB;
+
+            const float lp = std::max(0.0f, yv + xv + kXybBiasCbrt);
+            const float mp = std::max(0.0f, yv - xv + kXybBiasCbrt);
+            const float sp = std::max(0.0f, bv + yv + kXybBiasCbrt);
+
+            const float ops_l = lp * lp * lp - kXybBias;
+            const float ops_m = mp * mp * mp - kXybBias;
+            const float ops_s = sp * sp * sp - kXybBias;
+
+            const float r =  11.031566905f * ops_l - 9.866943908f * ops_m - 0.164622997f * ops_s;
+            const float g =  -3.254147381f * ops_l + 4.418770378f * ops_m - 0.164622997f * ops_s;
+            const float b =  -3.658851287f * ops_l + 2.712923046f * ops_m + 1.945928241f * ops_s;
+
+            const int ir = std::clamp<int>(static_cast<int>(r * 8191.0f + 0.5f), 0, 8191);
+            const int ig = std::clamp<int>(static_cast<int>(g * 8191.0f + 0.5f), 0, 8191);
+            const int ib = std::clamp<int>(static_cast<int>(b * 8191.0f + 0.5f), 0, 8191);
+
+            uint8_t* px = dst + static_cast<size_t>(x) * channels;
+            px[0] = to_srgb[ir];
+            px[1] = to_srgb[ig];
+            px[2] = to_srgb[ib];
+            if (channels == 4) {
+                px[3] = alpha_plane ? alpha_plane[src_row + x] : 255;
+            }
+        }
     }
 }
 

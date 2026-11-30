@@ -1,6 +1,8 @@
 include include/oxadel.h
 include src/oxadel_*.cpp
 include src/oxadel_*.hpp
+include tools/oxadel_cli.c
+include setup.py
 include README.md
 include CHANGELOG.md
 include LICENSE
@@ -8,5 +10,5 @@ include CMakeLists.txt
 recursive-include cmake *.cmake.in
 recursive-include docs *.md
 recursive-include scripts *.py
-recursive-include tests *.cpp *.c *.py
+recursive-include tests *.cpp *.c *.py *.cmake
 include tests/cmake-consumer/CMakeLists.txt

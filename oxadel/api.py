@@ -52,6 +52,7 @@ OXADEL_COLOR_RGB = 2
 OXADEL_COLOR_YCOCG_R = 3
 OXADEL_COLOR_YCBCR_444 = 4
 OXADEL_COLOR_YCBCR_420 = 5
+OXADEL_COLOR_XYB = 6
 
 # C ABI Structures
 class _OxadelStatus(ctypes.Structure):
@@ -248,8 +249,13 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     return result
 
 
-def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0) -> OxadelImage:
-    """Decode an Oxadel (.oxd / .oxadel / legacy .oxy) byte stream."""
+def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0,
+           roi: Optional[tuple] = None, target_layer: int = 0) -> OxadelImage:
+    """Decode an Oxadel (.oxd / .oxadel) byte stream.
+
+    Optionally pass ``roi=(x, y, width, height)`` for tile-selective decoding
+    or ``target_layer=1|2`` for progressive preview decoding.
+    """
     if not _lib:
         raise RuntimeError("liboxadel native library not loaded")
 
@@ -259,6 +265,14 @@ def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0) -> Oxade
     opt = _OxadelDecodeOptions()
     _lib.oxadel_decode_options_init(ctypes.byref(opt))
     opt.threads = int(threads)
+    opt.target_layer = max(0, min(255, int(target_layer)))
+    if roi is not None:
+        rx, ry, rw, rh = roi
+        opt.use_roi = 1
+        opt.roi_x = int(rx)
+        opt.roi_y = int(ry)
+        opt.roi_width = int(rw)
+        opt.roi_height = int(rh)
 
     out_img = _OxadelDecodedImage()
     in_buf = ctypes.create_string_buffer(data, len(data))
@@ -327,7 +341,7 @@ def inspect(data: bytes) -> Dict[str, Any]:
     leaf_count, meta_len, tree_len, shared_len = struct.unpack_from("<IIII", data, 21)
     payload_len = struct.unpack_from("<Q", data, 37)[0]
 
-    cs_names = {0: "auto", 1: "gray", 2: "rgb", 3: "ycocg_r", 4: "ycbcr_444", 5: "ycbcr_420"}
+    cs_names = {0: "auto", 1: "gray", 2: "rgb", 3: "ycocg_r", 4: "ycbcr_444", 5: "ycbcr_420", 6: "xyb"}
 
     return {
         "magic": "OXAD",

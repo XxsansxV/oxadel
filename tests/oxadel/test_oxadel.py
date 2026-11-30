@@ -160,5 +160,22 @@ class TestOxadelEngine(unittest.TestCase):
             prev_sz = sz
             prev_psnr = psnr
 
+    def test_roi_and_progressive_and_xyb(self):
+        """Tile-selective ROI decode, progressive preview layers, and XYB color space."""
+        data_ll = oxadel.encode(self.img, lossless=True, max_tile=64)
+        roi = oxadel.decode(data_ll, roi=(21, 17, 73, 59))
+        self.assertEqual((roi.width, roi.height, roi.channels), (73, 59, 3))
+        expected = self.img.crop((21, 17, 21 + 73, 17 + 59))
+        self.assertEqual(roi.raw_bytes, expected.tobytes())
+
+        data_xyb = oxadel.encode(self.img, quality=80, color_space=oxadel.OXADEL_COLOR_XYB, max_tile=64)
+        self.assertEqual(oxadel.inspect(data_xyb)["color_space"], "xyb")
+        full = oxadel.decode(data_xyb, target_layer=0)
+        med = oxadel.decode(data_xyb, target_layer=2)
+        coarse = oxadel.decode(data_xyb, target_layer=1)
+        self.assertEqual((full.width, full.height), (self.img.width, self.img.height))
+        self.assertEqual((med.width, med.height), (self.img.width, self.img.height))
+        self.assertEqual((coarse.width, coarse.height), (self.img.width, self.img.height))
+
 if __name__ == "__main__":
     unittest.main()

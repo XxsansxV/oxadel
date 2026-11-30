@@ -24,6 +24,8 @@ def main():
     enc_parser.add_argument("--quality", "-q", type=int, default=80, help="Quality 1..100 (default: 80)")
     enc_parser.add_argument("--lossless", "-l", action="store_true", help="Bit-exact lossless mode")
     enc_parser.add_argument("--max-tile", type=int, default=0, help="Maximum tile dimension (0 = auto: 256 <8MP, 512 >=8MP)")
+    enc_parser.add_argument("--color-space", choices=["auto", "gray", "rgb", "ycocg_r", "ycbcr_444", "ycbcr_420", "xyb"],
+                            default="auto", help="Color space (default: auto)")
     enc_parser.add_argument("--anti-rot", "-r", action="store_true", help="Enable Reed-Solomon self-healing parity")
     enc_parser.add_argument("--threads", "-t", type=int, default=0, help="Worker threads (0 = auto)")
 
@@ -40,9 +42,11 @@ def main():
     args = parser.parse_args()
 
     if args.command == "encode":
+        cs_map = {"auto": 0, "gray": 1, "rgb": 2, "ycocg_r": 3, "ycbcr_444": 4, "ycbcr_420": 5, "xyb": 6}
         im = Image.open(args.input)
         data = encode(im, quality=args.quality, lossless=args.lossless,
-                      max_tile=args.max_tile, anti_rot=args.anti_rot, threads=args.threads)
+                      max_tile=args.max_tile, anti_rot=args.anti_rot,
+                      threads=args.threads, color_space=cs_map[args.color_space])
         with open(args.output, "wb") as f:
             f.write(data)
         print(f"Encoded {args.input} -> {args.output} ({len(data)} bytes, quality={args.quality}, lossless={args.lossless})")

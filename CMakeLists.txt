@@ -15,6 +15,7 @@ add_library(oxadel
     src/oxadel_anti_rot.cpp
     src/oxadel_palette.cpp
     src/oxadel_predictive.cpp
+    src/oxadel_simd_avx2.cpp
     src/oxadel_c.cpp)
 add_library(OXADEL::oxadel ALIAS oxadel)
 target_compile_features(oxadel PUBLIC cxx_std_17)
@@ -53,6 +54,31 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endif()
 endif()
 
+# Runtime-dispatched x86-64 AVX2 SIMD kernels (baseline binary stays portable SSE2)
+if(NOT EMSCRIPTEN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    if(MSVC)
+        target_compile_definitions(oxadel PRIVATE OXADEL_ENABLE_AVX2=1)
+        set_property(SOURCE src/oxadel_simd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS "/arch:AVX2")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        check_cxx_compiler_flag("-mavx2" OXADEL_COMPILER_HAS_AVX2)
+        if(OXADEL_COMPILER_HAS_AVX2)
+            target_compile_definitions(oxadel PRIVATE OXADEL_ENABLE_AVX2=1)
+            set_property(SOURCE src/oxadel_simd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS "-mavx2")
+            if(OXADEL_COMPILER_HAS_FP_CONTRACT_OFF)
+                set_property(SOURCE src/oxadel_simd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+            endif()
+        endif()
+    endif()
+endif()
+
+option(OXADEL_BUILD_CLI "Build standalone zero-dependency native oxadel-cli binary" ON)
+if(OXADEL_BUILD_CLI)
+    add_executable(oxadel_cli tools/oxadel_cli.c)
+    set_target_properties(oxadel_cli PROPERTIES OUTPUT_NAME oxadel-cli)
+    target_link_libraries(oxadel_cli PRIVATE OXADEL::oxadel)
+    install(TARGETS oxadel_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
 option(OXADEL_BUILD_TESTS "Build standalone Oxadel C++ tests" ON)
 if(OXADEL_BUILD_TESTS)
     enable_testing()
@@ -71,6 +97,39 @@ if(OXADEL_BUILD_TESTS)
     target_compile_features(oxadel_fuzz_parser_test PRIVATE cxx_std_17)
     target_link_libraries(oxadel_fuzz_parser_test PRIVATE OXADEL::oxadel)
     add_test(NAME oxadel_fuzz_parser COMMAND oxadel_fuzz_parser_test)
+
+    add_executable(oxadel_conformance_test tests/cpp/test_oxadel_conformance.cpp)
+    target_compile_features(oxadel_conformance_test PRIVATE cxx_std_17)
+    target_link_libraries(oxadel_conformance_test PRIVATE OXADEL::oxadel)
+    add_test(NAME oxadel_conformance COMMAND oxadel_conformance_test)
+
+    add_executable(oxadel_simd_parity_test
+        tests/cpp/test_oxadel_simd_parity.cpp
+        src/oxadel_core.cpp
+        src/oxadel_crc.cpp
+        src/oxadel_color.cpp
+        src/oxadel_wavelet.cpp
+        src/oxadel_anti_rot.cpp
+        src/oxadel_simd_avx2.cpp)
+    target_compile_features(oxadel_simd_parity_test PRIVATE cxx_std_17)
+    target_include_directories(oxadel_simd_parity_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(oxadel_simd_parity_test PRIVATE Threads::Threads)
+    if(OXADEL_COMPILER_HAS_AVX2)
+        target_compile_definitions(oxadel_simd_parity_test PRIVATE OXADEL_ENABLE_AVX2=1)
+    elseif(MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        target_compile_definitions(oxadel_simd_parity_test PRIVATE OXADEL_ENABLE_AVX2=1)
+    endif()
+    add_test(NAME oxadel_simd_parity COMMAND oxadel_simd_parity_test)
+
+    if(OXADEL_BUILD_CLI)
+        add_test(
+            NAME oxadel_cli_roundtrip
+            COMMAND ${CMAKE_COMMAND}
+                -DOXADEL_CLI=$<TARGET_FILE:oxadel_cli>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/cli_roundtrip.cmake)
+    endif()
 endif()
 
 install(TARGETS oxadel EXPORT OxadelTargets

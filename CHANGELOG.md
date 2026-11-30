@@ -2,7 +2,14 @@
 
 All notable Oxadel and WIMF changes are recorded here. The project follows semantic versioning for the Python package; container compatibility is documented separately.
 
-## Unreleased (Oxadel)
+## Unreleased (Oxadel 1.0.0)
+
+### Perceptual XYB, Full C ABI, Native Packaging & x86-64 AVX2 Parity
+- Added perceptual cube-root opsin XYB color space (`OXADEL_COLOR_XYB = 6`, tile-parallel with LUT-accelerated sRGB↔linear conversion and 0 max u8 roundtrip error) across the C ABI, Python API, `oxadel` CLI (`--color-space xyb`), and `oxadel-cli` (`--xyb`), plus 4-scale Y-MS-SSIM (`--ms-ssim`) in `scripts/bench_bd_rate.py`.
+- Completed all declared C ABI features (`include/oxadel.h`, `src/oxadel_c.cpp`, `oxadel/api.py`): tile-selective `use_roi` decode (tight bounding-box decode skipping inactive tiles — 39.7 ms for 1080p ROI on 68.1 MP, 19.2× faster than full decode), progressive `target_layer` preview decode, cooperative `is_cancelled` / `on_progress` callbacks, and 16-bit HDR lossy float CDF 9/7 wavelets.
+- Added standalone zero-dependency native C CLI (`tools/oxadel_cli.c` → `oxadel-cli` supporting 8-bit & 16-bit P5 PGM, P6 PPM, P7 PAM), self-contained `setup.py` CMake wheel hook bundling `liboxadel` into `py3-none-<platform>` wheels, deterministic conformance suite (`tests/cpp/test_oxadel_conformance.cpp`), and portable CLI roundtrip CTest (`tests/cmake/cli_roundtrip.cmake`).
+- Added runtime-dispatched x86-64 AVX2 SIMD kernels (`src/oxadel_simd_avx2.cpp`, CPUID + XGETBV guarded, non-FMA `-ffp-contract=off`, verified bit-identical to scalar/SSE2 via `tests/cpp/test_oxadel_simd_parity.cpp`): Anti-Rot `GF(2^8)` (7.2×), YCoCg-R (6.1×), fused RGB↔YCbCr 4:2:0 (3.6–4.6×), RGB EPF (3.5×), and CDF 9/7 lifting — speeding up end-to-end 6–68 MP decode by 23–31% (89 MP/s on 68.1 MP).
+- Removed legacy WIMF v1/v2/v3 codebase and vendored Zstandard; repository is now 100% pure, zero-dependency Oxadel.
 
 ### Stabilization, Security & Build Wiring
 - Wired `oxadel` (`OXADEL::oxadel`) into `CMakeLists.txt`, `cmake/WIMFConfig.cmake.in`, `pyproject.toml`, GitHub Actions, and GitLab CI alongside WIMF.

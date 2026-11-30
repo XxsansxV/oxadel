@@ -4,6 +4,7 @@
 
 #include "oxadel_anti_rot.hpp"
 #include "oxadel_core.hpp"
+#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -56,7 +57,17 @@ inline uint8_t get_coeff(uint32_t j) {
 
 void gf_accumulate_parity(uint8_t* p0, uint8_t* p1, const uint8_t* src, size_t len, uint8_t coeff) {
     size_t b = 0;
-#if defined(OXADEL_NEON)
+#if defined(OXADEL_ENABLE_AVX2)
+    if (len >= 32 && oxadel::simd::has_avx2()) {
+        uint8_t lo_tbl[16];
+        uint8_t hi_tbl[16];
+        for (int i = 0; i < 16; ++i) {
+            lo_tbl[i] = gf_mul(coeff, static_cast<uint8_t>(i));
+            hi_tbl[i] = gf_mul(coeff, static_cast<uint8_t>(i << 4));
+        }
+        b = oxadel::simd::gf_accumulate_parity_avx2(p0, p1, src, len, lo_tbl, hi_tbl);
+    }
+#elif defined(OXADEL_NEON)
     if (len >= 16) {
         uint8_t lo_tbl[16];
         uint8_t hi_tbl[16];

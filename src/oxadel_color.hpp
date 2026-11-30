@@ -48,6 +48,17 @@ int16_t compute_cfl_alpha(const uint8_t* y_plane, const uint8_t* c_plane, size_t
 void cfl_forward(const uint8_t* y_plane, const uint8_t* c_plane, int16_t alpha, int16_t* residual, size_t count);
 void cfl_inverse(const uint8_t* y_plane, const int16_t* residual, int16_t alpha, uint8_t* c_plane, size_t count);
 
+// ============================================================================
+// 4. Perceptual Cube-Root Opsin XYB Color Space (4:4:4 Lossy)
+// ============================================================================
+
+void rgb_to_xyb_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
+                    float* y_plane, float* x_plane, float* b_plane, uint8_t* alpha_plane = nullptr);
+
+void xyb_to_rgb_f32(const float* y_plane, const float* x_plane, const float* b_plane,
+                    const uint8_t* alpha_plane, uint32_t width, uint32_t height, uint8_t channels,
+                    uint8_t* rgb, size_t row_stride);
+
 } // namespace oxadel::color
 
 #endif // OXADEL_COLOR_HPP

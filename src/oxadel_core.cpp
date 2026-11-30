@@ -3,6 +3,16 @@
  */
 
 #include "oxadel_core.hpp"
+#include "oxadel_simd_avx2.hpp"
+
+#include <atomic>
+#if defined(OXADEL_ENABLE_AVX2)
+#  if defined(_MSC_VER)
+#    include <intrin.h>
+#  elif defined(__GNUC__) || defined(__clang__)
+#    include <cpuid.h>
+#  endif
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -333,7 +343,7 @@ Header read_header(const uint8_t* data, size_t size) {
     if (h.depth != 8 && h.depth != 10 && h.depth != 12 && h.depth != 16) {
         throw std::runtime_error("invalid bit depth");
     }
-    if (h.color_space > OXADEL_COLOR_YCBCR_420) {
+    if (h.color_space > OXADEL_COLOR_XYB) {
         throw std::runtime_error("invalid color space");
     }
     if (h.quality < 1 || h.quality > 100) {
@@ -613,6 +623,12 @@ inline void epf_filter_span(uint8_t* dst_row,
     }
 #elif defined(OXADEL_SSE2)
     if (channels == 3) {
+#if defined(OXADEL_ENABLE_AVX2)
+        if (x + 16 <= x_end && oxadel::simd::has_avx2()) {
+            x = oxadel::simd::epf_filter_span_rgb_avx2(
+                dst_row, up_row, mid_row, next_row, x, x_end, sigma, center_w);
+        }
+#endif
         const __m128i v_sigma = _mm_set1_epi16(static_cast<int16_t>(sigma));
         const __m128i v_cw = _mm_set1_epi16(static_cast<int16_t>(center_w));
         const __m128i v_zero = _mm_setzero_si128();
@@ -860,3 +876,59 @@ void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t 
 }
 
 } // namespace oxadel::core
+
+namespace oxadel::simd {
+
+namespace {
+
+std::atomic<int> g_avx2_override{-1};
+
+bool detect_avx2_hw() {
+#if defined(OXADEL_ENABLE_AVX2)
+#  if defined(_MSC_VER)
+    int regs[4] = {0, 0, 0, 0};
+    __cpuid(regs, 0);
+    if (regs[0] < 7) return false;
+    __cpuid(regs, 1);
+    const bool osxsave = (regs[2] & (1 << 27)) != 0;
+    const bool avx     = (regs[2] & (1 << 28)) != 0;
+    if (!osxsave || !avx) return false;
+    const unsigned long long xcr0 = _xgetbv(0);
+    if ((xcr0 & 0x6ULL) != 0x6ULL) return false;
+    __cpuidex(regs, 7, 0);
+    return (regs[1] & (1 << 5)) != 0;
+#  elif defined(__GNUC__) || defined(__clang__)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (__get_cpuid_max(0, nullptr) < 7) return false;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
+    const bool osxsave = (ecx & (1u << 27)) != 0;
+    const bool avx     = (ecx & (1u << 28)) != 0;
+    if (!osxsave || !avx) return false;
+    unsigned int xcr0_lo = 0, xcr0_hi = 0;
+    __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+    if ((xcr0_lo & 0x6u) != 0x6u) return false;
+    __cpuid_count(7, 0, eax, ebx, ecx, edx);
+    return (ebx & (1u << 5)) != 0;
+#  else
+    return false;
+#  endif
+#else
+    return false;
+#endif
+}
+
+} // namespace
+
+bool has_avx2() {
+    static const bool hw = detect_avx2_hw();
+    const int ov = g_avx2_override.load(std::memory_order_relaxed);
+    if (ov == 0) return false;
+    if (ov > 0) return hw;
+    return hw;
+}
+
+void set_avx2_override(int mode) {
+    g_avx2_override.store(mode, std::memory_order_relaxed);
+}
+
+} // namespace oxadel::simd

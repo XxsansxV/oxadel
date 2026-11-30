@@ -7,13 +7,14 @@
 ## Highlights
 
 - **Adaptive hybrid quadtree tiling:** Resolution-aware auto tiling (`256×256` for `< 8 MP`, `512×512` for `>= 8 MP`) where every leaf chooses Wavelet, Palette (`K ∈ {16, 32, 64, 128, 256}`), Predictive range coding, or Raw via Parseval RDO + post-Phase-2 shared-codebook guard.
-- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (lossy) and reversible CDF 5/3 (lossless), HVS CSF + frequency-weighted chromatic CSF subband weighting, zero-bit causal L1 texture + `LL` Weber-Fechner luminance masking, context-adaptive & sign-prediction-aware 4×4 RDOQ, and wavelet-domain Chroma-from-Luma (CfL).
+- **High-precision wavelets & perceptual coding:** 5-level IEEE-754 `float` CDF 9/7 (8-bit and 16-bit HDR lossy) and reversible CDF 5/3 (lossless), optional perceptual **XYB** opponent color space (`OXADEL_COLOR_XYB`), HVS CSF + frequency-weighted chromatic CSF subband weighting, zero-bit causal L1 texture + `LL` Weber-Fechner luminance masking, context-adaptive & sign-prediction-aware 4×4 RDOQ, and wavelet-domain Chroma-from-Luma (CfL).
 - **52-context rANS entropy engine:** Hybrid-uint magnitude coding (exact `1..8` without extra bits, up to `|v| = 540,676`), Paeth `LL` DPCM, 1-bit subband-all-zero skip, 6-state parent-conditioned 4×4 block-significance skipping, orientation-aware 4×4 scan (`HL` column-major, `LH`/`HH` row-major), causal oriented sign prediction (85–97% accurate), binary `is_last_nz`, compact varint shared codebooks, and precompiled division-free encode/decode tables.
 - **2D contextual adaptive palette coder (Mode 4):** 8-neighbor (`256`-context) JBIG-style adaptive binary range coder for 2-color sharp/line-art graphics and 2D causal neighbor-match (`W, N, NW, NE`) + adaptive binary-tree index coder for 3–256 color UI/diagrams (39% smaller than `cjxl -d 0 -e 7` on 8K binary graphics).
-- **Multithreaded SIMD Edge-Preserving Loop Filter (EPF) & seam deblocking:** Deterministic strip-parallel bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with baseline x86-64 SSE2 and AArch64 NEON kernels.
+- **Tile-selective ROI, progressive preview & callbacks:** Tight bounding-box ROI decoding (`use_roi` — **19.2× faster** 1080p crop decode on 68.1 MP images at `39.7 ms`), progressive `target_layer` preview decoding, and cooperative `is_cancelled` / `on_progress` callbacks across the C ABI and Python API.
+- **Multithreaded SIMD Edge-Preserving Loop Filter (EPF) & seam deblocking:** Deterministic strip-parallel bilateral ringing suppression (wavelet tiles only, keeping palette/UI tiles crisp) with runtime-dispatched x86-64 AVX2, baseline SSE2, and AArch64 NEON kernels.
 - **Self-healing Anti-Rot:** Optional `GF(2^8)` Reed-Solomon parity capable of repairing up to 2 corrupted tiles per stripe, backed by Castagnoli CRC-32C checksums.
-- **Portable SIMD & ARM64 support:** Explicit AArch64 NEON kernels (color conversion, CDF 9/7 lifting, EPF, Anti-Rot `GF(2^8)`), baseline x86-64 SSE2 EPF, runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
-- **Hardened C ABI:** Zero external dependencies (`OXADEL::oxadel` / `include/oxadel.h`), strict bounds/overflow checks, thread-safe exception containment, and 5,000-case mutation fuzz coverage under ASan/UBSan.
+- **Portable SIMD & ARM64/AVX2 parity:** Runtime-dispatched x86-64 AVX2 kernels (CPUID + XGETBV guarded, non-FMA, verified bit-identical to scalar/SSE2: color conversion up to 6.1×, Anti-Rot `GF(2^8)` 7.2×, RGB EPF 3.5×, CDF 9/7 lifting), explicit AArch64 NEON kernels, runtime-dispatched hardware CRC-32C (ARMv8 `__crc32c*` & x86-64 SSE4.2 `_mm_crc32_*`), and cross-architecture float determinism (`-ffp-contract=off`).
+- **Hardened C ABI & standalone native CLI:** Zero external dependencies (`OXADEL::oxadel` / `include/oxadel.h`), standalone zero-dependency C CLI (`oxadel-cli` supporting PGM/PPM/PAM 8-bit & 16-bit), self-contained `setup.py` CMake wheel bundling, strict bounds/overflow checks, thread-safe exception containment, and 5,000-case mutation fuzz + conformance coverage under ASan/UBSan.
 
 See the full technical specification in [docs/oxadel-format.md](docs/oxadel-format.md).
 
@@ -101,7 +102,8 @@ This produces `build\Release\oxadel.dll` and `build\Release\oxadel.lib`.
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | Set `ON` to build `liboxadel.so`/`.dylib`/`oxadel.dll` (required for the Python `ctypes` API). |
 | `CMAKE_BUILD_TYPE` | — | `Release` for optimized builds, `RelWithDebInfo` for profiling/sanitizers. |
-| `OXADEL_BUILD_TESTS` | `ON` | Builds CTest targets (`oxadel_abi_matrix`, `oxadel_palette`, `oxadel_fuzz_parser`). |
+| `OXADEL_BUILD_CLI` | `ON` | Builds standalone zero-dependency native C CLI (`oxadel-cli` from `tools/oxadel_cli.c`). |
+| `OXADEL_BUILD_TESTS` | `ON` | Builds CTest targets (`oxadel_abi_matrix`, `oxadel_palette`, `oxadel_fuzz_parser`, `oxadel_conformance`, `oxadel_simd_parity`, `oxadel_cli_roundtrip`). |
 
 ### Running Tests & Sanitizers
 
@@ -125,14 +127,22 @@ ctest --test-dir build-asan --output-on-failure
 
 ## Installation (Python & CLI)
 
-First compile the shared `liboxadel` library (see [Compiling from Source](#compiling-from-source)), then install the Python package (exposing the `oxadel` module, Pillow plugin, and `oxadel` CLI):
+`setup.py` automatically invokes CMake during `pip install` / wheel builds to compile and bundle `liboxadel` directly inside the installed `oxadel/` package (producing self-contained `py3-none-<platform>` wheels):
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-cmake --build build --target oxadel -j
+# Self-contained install (compiles and bundles liboxadel automatically via CMake)
+python3 -m pip install .
 
-# Editable install for development (or drop -e for a regular install)
-python3 -m pip install -e .
+# Or editable development install with an existing CMake build in ./build
+OXADEL_SKIP_CMAKE=1 python3 -m pip install -e .
+```
+
+To use the standalone zero-dependency native C CLI without Python:
+
+```bash
+./build/oxadel-cli encode input.ppm output.oxd -q 85 --xyb
+./build/oxadel-cli inspect output.oxd
+./build/oxadel-cli decode output.oxd crop.ppm --roi 100 100 512 512
 ```
 
 > **Library discovery:** `oxadel/api.py` automatically searches `OXADEL_LIB_PATH`, the repository root, `oxadel/`, `build/`, `cmake-build/`, `/opt/homebrew/lib`, `/usr/local/lib`, and `/usr/lib` for `liboxadel.so`, `liboxadel.dylib`, or `oxadel.dll`. If you install outside those locations (or on Windows under `build\Release\`), set:
@@ -217,7 +227,9 @@ print(oxadel.inspect(data))
 | `target_bytes` | `None` or `int` | `None` | Native C bisection rate control targeting `<= target_bytes`. |
 | `metadata` | `None` or `str` | `None` | Optional UTF-8 metadata string (e.g. JSON) stored in the container. |
 | `tile_codec` | `OXADEL_CODEC_*` | `0` (`AUTO`) | Force `AUTO`, `WAVELET`, `PALETTE`, `PREDICTIVE`, or `RAW`. |
-| `color_space` | `OXADEL_COLOR_*` | `0` (`AUTO`) | Force `AUTO`, `GRAY`, `RGB`, `YCOCG_R`, `YCBCR_444`, or `YCBCR_420`. |
+| `color_space` | `OXADEL_COLOR_*` | `0` (`AUTO`) | Force `AUTO`, `GRAY`, `RGB`, `YCOCG_R`, `YCBCR_444`, `YCBCR_420`, or `XYB`. |
+
+`oxadel.decode(data, ...)` also supports `roi=(x, y, width, height)` for tile-selective crop decoding and `target_layer=1|2|0` for progressive resolution/detail previews.
 
 ### Pillow Plugin
 

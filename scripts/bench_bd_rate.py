@@ -107,6 +107,55 @@ def compute_y_ssim(a: np.ndarray, b: np.ndarray) -> float:
     return ssim_sum / max(1, total_blocks)
 
 
+def compute_y_ms_ssim(a: np.ndarray, b: np.ndarray) -> float:
+    """4-scale luminance MS-SSIM (strip/pyramid approximation for perceptual tracking)."""
+    weights = (0.0448, 0.2856, 0.3001, 0.3695)
+    c1, c2 = (0.01 * 255.0) ** 2, (0.03 * 255.0) ** 2
+
+    def to_y_u8(arr: np.ndarray) -> np.ndarray:
+        out = np.empty((arr.shape[0], arr.shape[1]), dtype=np.float32)
+        for y in range(0, arr.shape[0], 512):
+            s = arr[y : y + 512]
+            out[y : y + 512] = 0.299 * s[:, :, 0] + 0.587 * s[:, :, 1] + 0.114 * s[:, :, 2]
+        return out
+
+    y1 = to_y_u8(a)
+    y2 = to_y_u8(b)
+    prod = 1.0
+    for idx, wgt in enumerate(weights):
+        h = (y1.shape[0] // 8) * 8
+        w = (y1.shape[1] // 8) * 8
+        if h < 8 or w < 8:
+            break
+        cs_sum = 0.0
+        l_sum = 0.0
+        n_blk = 0
+        for row in range(0, h, 512):
+            re = min(h, row + 512)
+            sh = re - row
+            b1 = y1[row:re, :w].reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64).astype(np.float64)
+            b2 = y2[row:re, :w].reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64).astype(np.float64)
+            m1, m2 = b1.mean(axis=1), b2.mean(axis=1)
+            v1, v2 = b1.var(axis=1, ddof=1), b2.var(axis=1, ddof=1)
+            cov = ((b1 - m1[:, None]) * (b2 - m2[:, None])).sum(axis=1) / 63.0
+            cs = (2.0 * cov + c2) / (v1 + v2 + c2)
+            cs_sum += float(np.clip(cs, 1e-6, 1.0).sum())
+            if idx == len(weights) - 1:
+                lum = (2.0 * m1 * m2 + c1) / (m1**2 + m2**2 + c1)
+                l_sum += float(np.clip(lum, 1e-6, 1.0).sum())
+            n_blk += b1.shape[0]
+        mean_cs = cs_sum / max(1, n_blk)
+        if idx == len(weights) - 1:
+            mean_l = l_sum / max(1, n_blk)
+            prod *= (mean_l ** wgt) * (mean_cs ** wgt)
+        else:
+            prod *= mean_cs ** wgt
+        h2, w2 = (y1.shape[0] // 2) * 2, (y1.shape[1] // 2) * 2
+        y1 = 0.25 * (y1[:h2:2, :w2:2] + y1[:h2:2, 1:w2:2] + y1[1:h2:2, :w2:2] + y1[1:h2:2, 1:w2:2])
+        y2 = 0.25 * (y2[:h2:2, :w2:2] + y2[:h2:2, 1:w2:2] + y2[1:h2:2, :w2:2] + y2[1:h2:2, 1:w2:2])
+    return float(np.clip(prod, 0.0, 1.0))
+
+
 def ssim_to_db(ssim: float) -> float:
     return -10.0 * math.log10(max(1e-6, 1.0 - ssim))
 
@@ -159,18 +208,19 @@ def bd_psnr(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float]
     return float(avg_diff)
 
 
-def bench_oxadel_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], threads: int) -> List[Dict]:
+def bench_oxadel_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], threads: int,
+                       color_space: int = 0, track_ms_ssim: bool = False) -> List[Dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     for q in qualities:
         t0 = time.perf_counter()
-        data = oxadel.encode(img, quality=q, threads=threads)
+        data = oxadel.encode(img, quality=q, threads=threads, color_space=color_space)
         enc_ms = (time.perf_counter() - t0) * 1000.0
         t0 = time.perf_counter()
         dec = oxadel.decode(data, threads=threads)
         dec_ms = (time.perf_counter() - t0) * 1000.0
         rec = np.frombuffer(dec.raw_bytes, dtype=np.uint8).reshape(orig.shape)
-        points.append({
+        pt = {
             "param": f"Q{q}",
             "bytes": len(data),
             "bpp": len(data) * 8.0 / pixels,
@@ -179,11 +229,15 @@ def bench_oxadel_curve(img: Image.Image, orig: np.ndarray, qualities: List[int],
             "ssim": compute_y_ssim(orig, rec),
             "enc_ms": enc_ms,
             "dec_ms": dec_ms,
-        })
+        }
+        if track_ms_ssim:
+            pt["ms_ssim"] = compute_y_ms_ssim(orig, rec)
+        points.append(pt)
     return points
 
 
-def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], subsampling: str) -> List[Dict]:
+def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], subsampling: str,
+                     track_ms_ssim: bool = False) -> List[Dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     for q in qualities:
@@ -195,7 +249,7 @@ def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], s
         t0 = time.perf_counter()
         rec = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
         dec_ms = (time.perf_counter() - t0) * 1000.0
-        points.append({
+        pt = {
             "param": f"Q{q}",
             "bytes": len(data),
             "bpp": len(data) * 8.0 / pixels,
@@ -204,11 +258,15 @@ def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], s
             "ssim": compute_y_ssim(orig, rec),
             "enc_ms": enc_ms,
             "dec_ms": dec_ms,
-        })
+        }
+        if track_ms_ssim:
+            pt["ms_ssim"] = compute_y_ms_ssim(orig, rec)
+        points.append(pt)
     return points
 
 
-def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], effort: int) -> List[Dict]:
+def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], effort: int,
+                    track_ms_ssim: bool = False) -> List[Dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -232,7 +290,7 @@ def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], 
                 rec = np.asarray(dec_img.convert("RGB"))
             os.remove(out_ppm)
             os.remove(out_jxl)
-            points.append({
+            pt = {
                 "param": f"d={d}",
                 "bytes": sz,
                 "bpp": sz * 8.0 / pixels,
@@ -241,7 +299,10 @@ def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], 
                 "ssim": compute_y_ssim(orig, rec),
                 "enc_ms": enc_ms,
                 "dec_ms": dec_ms,
-            })
+            }
+            if track_ms_ssim:
+                pt["ms_ssim"] = compute_y_ms_ssim(orig, rec)
+            points.append(pt)
             del rec
     return points
 
@@ -257,9 +318,14 @@ def main() -> int:
     parser.add_argument("images", nargs="*", help="Image paths (defaults to tests/data/highres/)")
     parser.add_argument("--standard", action="store_true", help="Benchmark legacy lower-res tests/data/standard/ fixtures")
     parser.add_argument("--threads", type=int, default=0, help="Oxadel threads (default: 0 = auto)")
+    parser.add_argument("--color-space", choices=["auto", "ycbcr_420", "ycbcr_444", "xyb"], default="auto",
+                        help="Oxadel color space (default: auto)")
+    parser.add_argument("--ms-ssim", action="store_true", help="Also report 4-scale perceptual MS-SSIM BD-Rate")
     parser.add_argument("--no-jxl", action="store_true", help="Skip JPEG XL even if cjxl/djxl are installed")
     parser.add_argument("--jxl-effort", type=int, default=7, help="cjxl effort (default: 7)")
     args = parser.parse_args()
+    cs_map = {"auto": 0, "ycbcr_444": 4, "ycbcr_420": 5, "xyb": 6}
+    ox_cs = cs_map[args.color_space]
 
     default_list = STANDARD_IMAGES if args.standard else HIGHRES_IMAGES
     image_paths = [Path(p) for p in args.images] if args.images else [p for p in default_list if p.exists()]
@@ -282,10 +348,10 @@ def main() -> int:
     for path in image_paths:
         img = Image.open(path).convert("RGB")
         orig = np.asarray(img, dtype=np.uint8)
-        ox_pts = bench_oxadel_curve(img, orig, ox_qs, args.threads)
-        j420_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:2:0")
-        j444_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:4:4")
-        jxl_pts = bench_jxl_curve(img, orig, jxl_ds, args.jxl_effort) if has_jxl else []
+        ox_pts = bench_oxadel_curve(img, orig, ox_qs, args.threads, color_space=ox_cs, track_ms_ssim=args.ms_ssim)
+        j420_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:2:0", track_ms_ssim=args.ms_ssim)
+        j444_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:4:4", track_ms_ssim=args.ms_ssim)
+        jxl_pts = bench_jxl_curve(img, orig, jxl_ds, args.jxl_effort, track_ms_ssim=args.ms_ssim) if has_jxl else []
 
         bdr_j420 = bd_rate([p["bpp"] for p in j420_pts], [p["psnr"] for p in j420_pts],
                            [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
@@ -309,7 +375,12 @@ def main() -> int:
                 print(f"{label:<16} | {p['param']:<6} | {p['bytes']/1024:7.1f} | {p['bpp']:5.2f} | {p['psnr']:6.2f} | {p['y_psnr']:6.2f} | {p['ssim']:6.4f} | {p['enc_ms']:7.1f} | {p['dec_ms']:7.1f}")
         print(f"  => Oxadel vs JPEG 4:2:0: PSNR BD-Rate {fmt_bd(bdr_j420, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_j, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}")
         if has_jxl:
-            print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
+            ms_str = ""
+            if args.ms_ssim:
+                bdr_ms_x = bd_rate([p["bpp"] for p in jxl_pts], [ssim_to_db(p["ms_ssim"]) for p in jxl_pts],
+                                   [p["bpp"] for p in ox_pts], [ssim_to_db(p["ms_ssim"]) for p in ox_pts])
+                ms_str = f", MS-SSIM BD-Rate {fmt_bd(bdr_ms_x, '%')}"
+            print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}{ms_str}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
         del orig, img
         gc.collect()
 

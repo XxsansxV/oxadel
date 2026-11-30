@@ -54,7 +54,8 @@ typedef enum oxadel_color_space {
     OXADEL_COLOR_RGB = 2,
     OXADEL_COLOR_YCOCG_R = 3,    /* Lossless/High-Q reversible integer lifting (4:4:4) */
     OXADEL_COLOR_YCBCR_444 = 4,   /* Lossy with optional Chroma-from-Luma (CfL) */
-    OXADEL_COLOR_YCBCR_420 = 5    /* Lossy with 2x2 chroma subsampling (Q < 85) */
+    OXADEL_COLOR_YCBCR_420 = 5,   /* Lossy with 2x2 chroma subsampling */
+    OXADEL_COLOR_XYB = 6          /* Perceptual cube-root opponent opsin space (4:4:4 lossy) */
 } oxadel_color_space;
 
 typedef enum oxadel_tile_codec {

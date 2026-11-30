@@ -1,5 +1,6 @@
 #include "oxadel.h"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -161,27 +162,135 @@ int main() {
         }
     }
 
-    // Negative test: 16-bit lossy encode must fail with INVALID_ARGUMENT
-    {
+    // 16-bit HDR lossy wavelet roundtrip (RGB, RGBA, Gray)
+    for (uint8_t ch : {uint8_t(1), uint8_t(3), uint8_t(4)}) {
         std::vector<uint8_t> px;
-        fill_synthetic_image(px, 32, 32, 3, 2);
+        fill_synthetic_image(px, 64, 64, ch, 2);
         oxadel_image_view v{};
         v.data = px.data();
-        v.width = 32;
-        v.height = 32;
-        v.channels = 3;
+        v.width = 64;
+        v.height = 64;
+        v.channels = ch;
         v.bytes_per_sample = 2;
-        v.row_stride = 32 * 3 * 2;
+        v.row_stride = static_cast<size_t>(64) * ch * 2;
         oxadel_encode_options opt{};
         oxadel_encode_options_init(&opt);
         opt.lossless = 0;
+        opt.quality = 85;
         uint8_t* out = nullptr;
         size_t sz = 0;
         oxadel_status st = oxadel_encode(&v, &opt, &out, &sz);
-        assert(st.code == OXADEL_STATUS_INVALID_ARGUMENT);
-        if (out) oxadel_free_buffer(out);
+        assert(st.code == OXADEL_STATUS_OK && out && sz > 64);
+
+        oxadel_decode_options dopt{};
+        oxadel_decode_options_init(&dopt);
+        oxadel_decoded_image dec{};
+        st = oxadel_decode(out, sz, &dopt, &dec);
+        assert(st.code == OXADEL_STATUS_OK);
+        assert(dec.width == 64 && dec.height == 64 && dec.channels == ch && dec.bytes_per_sample == 2);
+        double sse = 0.0;
+        const size_t n_samples = static_cast<size_t>(64) * 64 * ch;
+        for (size_t i = 0; i < n_samples; ++i) {
+            uint16_t a = static_cast<uint16_t>(px[i * 2]) | (static_cast<uint16_t>(px[i * 2 + 1]) << 8);
+            uint16_t b = static_cast<uint16_t>(dec.pixels[i * 2]) | (static_cast<uint16_t>(dec.pixels[i * 2 + 1]) << 8);
+            double d = static_cast<double>(a) - static_cast<double>(b);
+            sse += d * d;
+        }
+        double rmse = std::sqrt(sse / static_cast<double>(n_samples));
+        assert(rmse < 600.0); // < 1% of 65535 full scale
+        oxadel_free_image(&dec);
+        oxadel_free_buffer(out);
     }
 
-    printf("SUCCESS! %zu / %zu ABI Matrix Combinations PASSED cleanly.\n", tests_passed, tests_run);
+    // Tile-selective ROI decode, progressive target_layer, XYB, cancellation & progress callbacks
+    {
+        std::vector<uint8_t> px;
+        fill_synthetic_image(px, 160, 128, 3, 1);
+        oxadel_image_view v{};
+        v.data = px.data();
+        v.width = 160;
+        v.height = 128;
+        v.channels = 3;
+        v.bytes_per_sample = 1;
+        v.row_stride = 160 * 3;
+
+        // Progress callback & cancellation on encode
+        int prog_calls = 0;
+        oxadel_encode_options opt{};
+        oxadel_encode_options_init(&opt);
+        opt.max_tile = 64;
+        opt.lossless = 1;
+        opt.operation_context = &prog_calls;
+        opt.on_progress = [](void* ctx, const char*, uint64_t, uint64_t) {
+            (*static_cast<int*>(ctx))++;
+        };
+        uint8_t* enc_lossless = nullptr;
+        size_t enc_lossless_sz = 0;
+        oxadel_status st = oxadel_encode(&v, &opt, &enc_lossless, &enc_lossless_sz);
+        assert(st.code == OXADEL_STATUS_OK && prog_calls > 0);
+
+        // ROI decode across tile boundaries must match exact lossless pixels
+        oxadel_decode_options dopt{};
+        oxadel_decode_options_init(&dopt);
+        dopt.use_roi = 1;
+        dopt.roi_x = 37;
+        dopt.roi_y = 29;
+        dopt.roi_width = 83;
+        dopt.roi_height = 67;
+        oxadel_decoded_image roi_img{};
+        st = oxadel_decode(enc_lossless, enc_lossless_sz, &dopt, &roi_img);
+        assert(st.code == OXADEL_STATUS_OK);
+        assert(roi_img.width == 83 && roi_img.height == 67 && roi_img.channels == 3);
+        for (uint32_t y = 0; y < 67; ++y) {
+            const uint8_t* orig_row = px.data() + ((29 + y) * 160 + 37) * 3;
+            const uint8_t* roi_row = roi_img.pixels + y * 83 * 3;
+            assert(std::memcmp(orig_row, roi_row, 83 * 3) == 0);
+        }
+        oxadel_free_image(&roi_img);
+
+        // Out-of-bounds ROI must fail with INVALID_ARGUMENT
+        dopt.roi_x = 120;
+        dopt.roi_width = 50;
+        st = oxadel_decode(enc_lossless, enc_lossless_sz, &dopt, &roi_img);
+        assert(st.code == OXADEL_STATUS_INVALID_ARGUMENT);
+
+        // Cooperative cancellation on decode
+        oxadel_decode_options copt{};
+        oxadel_decode_options_init(&copt);
+        copt.is_cancelled = [](void*) -> uint8_t { return 1; };
+        st = oxadel_decode(enc_lossless, enc_lossless_sz, &copt, &roi_img);
+        assert(st.code == OXADEL_STATUS_CANCELLED);
+        oxadel_free_buffer(enc_lossless);
+
+        // Cooperative cancellation on encode
+        opt.is_cancelled = [](void*) -> uint8_t { return 1; };
+        uint8_t* c_out = nullptr;
+        size_t c_sz = 0;
+        st = oxadel_encode(&v, &opt, &c_out, &c_sz);
+        assert(st.code == OXADEL_STATUS_CANCELLED && c_out == nullptr);
+
+        // XYB encode + progressive target_layer decode
+        oxadel_encode_options xopt{};
+        oxadel_encode_options_init(&xopt);
+        xopt.color_space = OXADEL_COLOR_XYB;
+        xopt.quality = 80;
+        xopt.max_tile = 64;
+        uint8_t* xyb_out = nullptr;
+        size_t xyb_sz = 0;
+        st = oxadel_encode(&v, &xopt, &xyb_out, &xyb_sz);
+        assert(st.code == OXADEL_STATUS_OK && xyb_out && xyb_sz > 64);
+        for (uint8_t layer : {uint8_t(1), uint8_t(2), uint8_t(0)}) {
+            oxadel_decode_options lopt{};
+            oxadel_decode_options_init(&lopt);
+            lopt.target_layer = layer;
+            oxadel_decoded_image limg{};
+            st = oxadel_decode(xyb_out, xyb_sz, &lopt, &limg);
+            assert(st.code == OXADEL_STATUS_OK && limg.width == 160 && limg.height == 128);
+            oxadel_free_image(&limg);
+        }
+        oxadel_free_buffer(xyb_out);
+    }
+
+    printf("SUCCESS! %zu / %zu ABI Matrix Combinations + HDR/ROI/XYB/Progress/Cancel PASSED cleanly.\n", tests_passed, tests_run);
     return 0;
 }
