@@ -325,6 +325,12 @@ python3 scripts/bench_bd_rate.py path/to/image.png --threads 0
 - Bundle `liboxadel` directly into Python wheels (including `manylinux_2_28_aarch64`) and add a standalone dependency-free native C CLI.
 - Add runtime-dispatched x86-64 AVX2 kernels (wavelet lifting & color conversion) mirroring Oxadel's AArch64 NEON kernels.
 
+## Contributors
+
+- [Okogg](https://github.com/0kogg)
+- [ddwmv](https://github.com/ddwmv/)
+- [XxsansxV](https://github.com/XxsansxV)
+
 ## License
 
 Oxadel is licensed under [GPL-3.0-or-later](LICENSE).
