@@ -308,6 +308,16 @@ python3 scripts/bench_bd_rate.py --standard --threads 0
 python3 scripts/bench_bd_rate.py path/to/image.png --threads 0
 ```
 
+`scripts/bench_configs.py` is an Oxadel-only sweep over encoder settings: lossy quality, lossless, forced tile codec, forced color space, Anti-Rot overhead and ROI decode. It writes a Markdown report and JSON to `./bench-configs/`:
+
+```bash
+# Standard corpus, full grid
+python3 scripts/bench_configs.py
+
+# High-res corpus, only Q75 + lossless configs, best of 3 timings
+python3 scripts/bench_configs.py --highres --quick --repeat 3
+```
+
 ---
 
 ## Documentation & Roadmap
