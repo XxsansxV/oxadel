@@ -14,7 +14,6 @@ Contract:
 4. Lossless round-trips exactly.
 """
 
-import io
 import math
 from pathlib import Path
 
@@ -41,7 +40,7 @@ def _psnr(a: np.ndarray, b: np.ndarray) -> float:
         diff = a[y : y + 512].astype(np.float64) - b[y : y + 512].astype(np.float64)
         sse += float(np.sum(diff * diff))
     mse = sse / float(a.size)
-    return float("inf") if mse == 0.0 else 10.0 * math.log10((255.0 ** 2) / mse)
+    return float("inf") if mse == 0.0 else 10.0 * math.log10((255.0**2) / mse)
 
 
 def _normalize_image(image: Image.Image) -> Image.Image:
@@ -56,8 +55,7 @@ def _run_ladder(image: Image.Image, ladder):
         data = oxadel.encode(img, quality=q)
         decoded = oxadel.decode(data)
         sizes.append(len(data))
-        psnrs.append(_psnr(original, np.frombuffer(decoded.raw_bytes, dtype=np.uint8)
-                            .reshape(original.shape)))
+        psnrs.append(_psnr(original, np.frombuffer(decoded.raw_bytes, dtype=np.uint8).reshape(original.shape)))
     return sizes, psnrs
 
 
@@ -68,14 +66,12 @@ def _assert_monotonic(image: Image.Image, ladder, label: str):
 
     for i in range(1, len(ladder)):
         assert sizes[i] >= sizes[i - 1], (
-            f"{label}: size inversion at Q{ladder[i]} ({sizes[i]} B) "
-            f"vs Q{ladder[i - 1]} ({sizes[i - 1]} B)"
+            f"{label}: size inversion at Q{ladder[i]} ({sizes[i]} B) vs Q{ladder[i - 1]} ({sizes[i - 1]} B)"
         )
         # Allow a tiny tolerance: PSNR can wobble by a hundredth of a dB when
         # rate allocation shifts between candidates at equal quality.
         assert psnrs[i] >= psnrs[i - 1] - 0.05, (
-            f"{label}: PSNR regression at Q{ladder[i]} ({psnrs[i]:.3f} dB) "
-            f"vs Q{ladder[i - 1]} ({psnrs[i - 1]:.3f} dB)"
+            f"{label}: PSNR regression at Q{ladder[i]} ({psnrs[i]:.3f} dB) vs Q{ladder[i - 1]} ({psnrs[i - 1]:.3f} dB)"
         )
 
     lossless = oxadel.encode(img, lossless=True)
@@ -83,15 +79,9 @@ def _assert_monotonic(image: Image.Image, ladder, label: str):
     # Q99 routes through the lossless path. The container header records the
     # requested quality (99 vs 80), so the byte streams differ in the header and
     # its checksum; what must hold is equal size and an exact round-trip.
-    assert len(q99) == len(lossless), (
-        f"{label}: Q99 size {len(q99)} != lossless size {len(lossless)}"
-    )
-    assert oxadel.decode(q99).raw_bytes == original.tobytes(), (
-        f"{label}: Q99 is not bit-exact"
-    )
-    assert oxadel.decode(lossless).raw_bytes == original.tobytes(), (
-        f"{label}: lossless is not bit-exact"
-    )
+    assert len(q99) == len(lossless), f"{label}: Q99 size {len(q99)} != lossless size {len(lossless)}"
+    assert oxadel.decode(q99).raw_bytes == original.tobytes(), f"{label}: Q99 is not bit-exact"
+    assert oxadel.decode(lossless).raw_bytes == original.tobytes(), f"{label}: lossless is not bit-exact"
     return sizes, psnrs
 
 

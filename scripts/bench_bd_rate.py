@@ -27,7 +27,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -36,7 +35,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import oxadel  # noqa: E402
-
 
 HIGHRES_IMAGES = [
     ROOT / "tests" / "data" / "highres" / "roger-benz-mypcmUsi_5c-unsplash.jpg",
@@ -92,8 +90,8 @@ def compute_y_ssim(a: np.ndarray, b: np.ndarray) -> float:
         sh = y_end - y
         sa = a[y:y_end, :w]
         sb = b[y:y_end, :w]
-        y1 = (0.299 * sa[:, :, 0] + 0.587 * sa[:, :, 1] + 0.114 * sa[:, :, 2])
-        y2 = (0.299 * sb[:, :, 0] + 0.587 * sb[:, :, 1] + 0.114 * sb[:, :, 2])
+        y1 = 0.299 * sa[:, :, 0] + 0.587 * sa[:, :, 1] + 0.114 * sa[:, :, 2]
+        y2 = 0.299 * sb[:, :, 0] + 0.587 * sb[:, :, 1] + 0.114 * sb[:, :, 2]
         y1 = y1.reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
         y2 = y2.reshape(sh // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 64)
         m1 = y1.mean(axis=1)
@@ -147,9 +145,9 @@ def compute_y_ms_ssim(a: np.ndarray, b: np.ndarray) -> float:
         mean_cs = cs_sum / max(1, n_blk)
         if idx == len(weights) - 1:
             mean_l = l_sum / max(1, n_blk)
-            prod *= (mean_l ** wgt) * (mean_cs ** wgt)
+            prod *= (mean_l**wgt) * (mean_cs**wgt)
         else:
-            prod *= mean_cs ** wgt
+            prod *= mean_cs**wgt
         h2, w2 = (y1.shape[0] // 2) * 2, (y1.shape[1] // 2) * 2
         y1 = 0.25 * (y1[:h2:2, :w2:2] + y1[:h2:2, 1:w2:2] + y1[1:h2:2, :w2:2] + y1[1:h2:2, 1:w2:2])
         y2 = 0.25 * (y2[:h2:2, :w2:2] + y2[:h2:2, 1:w2:2] + y2[1:h2:2, :w2:2] + y2[1:h2:2, 1:w2:2])
@@ -160,10 +158,12 @@ def ssim_to_db(ssim: float) -> float:
     return -10.0 * math.log10(max(1e-6, 1.0 - ssim))
 
 
-def bd_rate(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float], psnr_test: List[float]) -> Optional[float]:
+def bd_rate(
+    rate_ref: list[float], psnr_ref: list[float], rate_test: list[float], psnr_test: list[float]
+) -> float | None:
     """Bjontegaard Delta Rate (%) of test relative to ref. Negative = test is smaller."""
-    pairs_ref = sorted(zip(psnr_ref, rate_ref))
-    pairs_test = sorted(zip(psnr_test, rate_test))
+    pairs_ref = sorted(zip(psnr_ref, rate_ref, strict=True))
+    pairs_test = sorted(zip(psnr_test, rate_test, strict=True))
     if len(pairs_ref) < 4 or len(pairs_test) < 4:
         return None
     p1 = np.array([p for p, _ in pairs_ref], dtype=np.float64)
@@ -180,14 +180,18 @@ def bd_rate(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float]
     poly2 = np.polyfit(p2, r2, 3)
     int1 = np.polyint(poly1)
     int2 = np.polyint(poly2)
-    avg_diff = ((np.polyval(int2, max_p) - np.polyval(int2, min_p)) - (np.polyval(int1, max_p) - np.polyval(int1, min_p))) / (max_p - min_p)
+    avg_diff = (
+        (np.polyval(int2, max_p) - np.polyval(int2, min_p)) - (np.polyval(int1, max_p) - np.polyval(int1, min_p))
+    ) / (max_p - min_p)
     return float((math.exp(avg_diff) - 1.0) * 100.0)
 
 
-def bd_psnr(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float], psnr_test: List[float]) -> Optional[float]:
+def bd_psnr(
+    rate_ref: list[float], psnr_ref: list[float], rate_test: list[float], psnr_test: list[float]
+) -> float | None:
     """Bjontegaard Delta PSNR (dB) of test relative to ref. Positive = test is higher quality."""
-    pairs_ref = sorted(zip(rate_ref, psnr_ref))
-    pairs_test = sorted(zip(rate_test, psnr_test))
+    pairs_ref = sorted(zip(rate_ref, psnr_ref, strict=True))
+    pairs_test = sorted(zip(rate_test, psnr_test, strict=True))
     if len(pairs_ref) < 4 or len(pairs_test) < 4:
         return None
     r1 = np.log(np.array([r for r, _ in pairs_ref], dtype=np.float64))
@@ -204,12 +208,20 @@ def bd_psnr(rate_ref: List[float], psnr_ref: List[float], rate_test: List[float]
     poly2 = np.polyfit(r2, p2, 3)
     int1 = np.polyint(poly1)
     int2 = np.polyint(poly2)
-    avg_diff = ((np.polyval(int2, max_r) - np.polyval(int2, min_r)) - (np.polyval(int1, max_r) - np.polyval(int1, min_r))) / (max_r - min_r)
+    avg_diff = (
+        (np.polyval(int2, max_r) - np.polyval(int2, min_r)) - (np.polyval(int1, max_r) - np.polyval(int1, min_r))
+    ) / (max_r - min_r)
     return float(avg_diff)
 
 
-def bench_oxadel_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], threads: int,
-                       color_space: int = 0, track_ms_ssim: bool = False) -> List[Dict]:
+def bench_oxadel_curve(
+    img: Image.Image,
+    orig: np.ndarray,
+    qualities: list[int],
+    threads: int,
+    color_space: int = 0,
+    track_ms_ssim: bool = False,
+) -> list[dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     for q in qualities:
@@ -236,8 +248,9 @@ def bench_oxadel_curve(img: Image.Image, orig: np.ndarray, qualities: List[int],
     return points
 
 
-def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], subsampling: str,
-                     track_ms_ssim: bool = False) -> List[Dict]:
+def bench_jpeg_curve(
+    img: Image.Image, orig: np.ndarray, qualities: list[int], subsampling: str, track_ms_ssim: bool = False
+) -> list[dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     for q in qualities:
@@ -265,8 +278,9 @@ def bench_jpeg_curve(img: Image.Image, orig: np.ndarray, qualities: List[int], s
     return points
 
 
-def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], effort: int,
-                    track_ms_ssim: bool = False) -> List[Dict]:
+def bench_jxl_curve(
+    img: Image.Image, orig: np.ndarray, distances: list[float], effort: int, track_ms_ssim: bool = False
+) -> list[dict]:
     points = []
     pixels = orig.shape[0] * orig.shape[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -278,13 +292,16 @@ def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], 
             out_jxl = os.path.join(tmp, f"d{d}.jxl")
             out_ppm = os.path.join(tmp, f"d{d}.ppm")
             t0 = time.perf_counter()
-            subprocess.run(["cjxl", in_ppm, out_jxl, "-d", str(d), "-e", str(effort)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(
+                ["cjxl", in_ppm, out_jxl, "-d", str(d), "-e", str(effort)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
             enc_ms = (time.perf_counter() - t0) * 1000.0
             sz = os.path.getsize(out_jxl)
             t0 = time.perf_counter()
-            subprocess.run(["djxl", out_jxl, out_ppm],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(["djxl", out_jxl, out_ppm], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             dec_ms = (time.perf_counter() - t0) * 1000.0
             with Image.open(out_ppm) as dec_img:
                 rec = np.asarray(dec_img.convert("RGB"))
@@ -307,7 +324,7 @@ def bench_jxl_curve(img: Image.Image, orig: np.ndarray, distances: List[float], 
     return points
 
 
-def fmt_bd(val: Optional[float], unit: str) -> str:
+def fmt_bd(val: float | None, unit: str) -> str:
     if val is None:
         return "   n/a"
     return f"{val:+6.1f}{unit}"
@@ -316,10 +333,16 @@ def fmt_bd(val: Optional[float], unit: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fair BD-Rate benchmark for Oxadel vs JPEG and JPEG XL")
     parser.add_argument("images", nargs="*", help="Image paths (defaults to tests/data/highres/)")
-    parser.add_argument("--standard", action="store_true", help="Benchmark legacy lower-res tests/data/standard/ fixtures")
+    parser.add_argument(
+        "--standard", action="store_true", help="Benchmark legacy lower-res tests/data/standard/ fixtures"
+    )
     parser.add_argument("--threads", type=int, default=0, help="Oxadel threads (default: 0 = auto)")
-    parser.add_argument("--color-space", choices=["auto", "ycbcr_420", "ycbcr_444", "xyb"], default="auto",
-                        help="Oxadel color space (default: auto)")
+    parser.add_argument(
+        "--color-space",
+        choices=["auto", "ycbcr_420", "ycbcr_444", "xyb"],
+        default="auto",
+        help="Oxadel color space (default: auto)",
+    )
     parser.add_argument("--ms-ssim", action="store_true", help="Also report 4-scale perceptual MS-SSIM BD-Rate")
     parser.add_argument("--no-jxl", action="store_true", help="Skip JPEG XL even if cjxl/djxl are installed")
     parser.add_argument("--jxl-effort", type=int, default=7, help="cjxl effort (default: 7)")
@@ -338,7 +361,7 @@ def main() -> int:
     jpg_qs = [40, 55, 70, 80, 88, 94]
     jxl_ds = [4.0, 3.0, 2.0, 1.5, 1.0, 0.5]
 
-    summary_rows: List[Tuple[str, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]] = []
+    summary_rows: list[tuple[str, float | None, float | None, float | None, float | None, float | None]] = []
 
     print("=" * 102)
     print(f"OXADEL FAIR BD-RATE BENCHMARK (threads={args.threads}; negative BD-Rate = Oxadel smaller)")
@@ -353,43 +376,97 @@ def main() -> int:
         j444_pts = bench_jpeg_curve(img, orig, jpg_qs, "4:4:4", track_ms_ssim=args.ms_ssim)
         jxl_pts = bench_jxl_curve(img, orig, jxl_ds, args.jxl_effort, track_ms_ssim=args.ms_ssim) if has_jxl else []
 
-        bdr_j420 = bd_rate([p["bpp"] for p in j420_pts], [p["psnr"] for p in j420_pts],
-                           [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
-        bdp_j420 = bd_psnr([p["bpp"] for p in j420_pts], [p["psnr"] for p in j420_pts],
-                           [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts])
-        bdr_ssim_j = bd_rate([p["bpp"] for p in j420_pts], [ssim_to_db(p["ssim"]) for p in j420_pts],
-                             [p["bpp"] for p in ox_pts], [ssim_to_db(p["ssim"]) for p in ox_pts])
-        bdr_jxl = bd_rate([p["bpp"] for p in jxl_pts], [p["psnr"] for p in jxl_pts],
-                          [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts]) if jxl_pts else None
-        bdr_ssim_x = bd_rate([p["bpp"] for p in jxl_pts], [ssim_to_db(p["ssim"]) for p in jxl_pts],
-                             [p["bpp"] for p in ox_pts], [ssim_to_db(p["ssim"]) for p in ox_pts]) if jxl_pts else None
-        bdp_jxl = bd_psnr([p["bpp"] for p in jxl_pts], [p["psnr"] for p in jxl_pts],
-                          [p["bpp"] for p in ox_pts], [p["psnr"] for p in ox_pts]) if jxl_pts else None
+        bdr_j420 = bd_rate(
+            [p["bpp"] for p in j420_pts],
+            [p["psnr"] for p in j420_pts],
+            [p["bpp"] for p in ox_pts],
+            [p["psnr"] for p in ox_pts],
+        )
+        bdp_j420 = bd_psnr(
+            [p["bpp"] for p in j420_pts],
+            [p["psnr"] for p in j420_pts],
+            [p["bpp"] for p in ox_pts],
+            [p["psnr"] for p in ox_pts],
+        )
+        bdr_ssim_j = bd_rate(
+            [p["bpp"] for p in j420_pts],
+            [ssim_to_db(p["ssim"]) for p in j420_pts],
+            [p["bpp"] for p in ox_pts],
+            [ssim_to_db(p["ssim"]) for p in ox_pts],
+        )
+        bdr_jxl = (
+            bd_rate(
+                [p["bpp"] for p in jxl_pts],
+                [p["psnr"] for p in jxl_pts],
+                [p["bpp"] for p in ox_pts],
+                [p["psnr"] for p in ox_pts],
+            )
+            if jxl_pts
+            else None
+        )
+        bdr_ssim_x = (
+            bd_rate(
+                [p["bpp"] for p in jxl_pts],
+                [ssim_to_db(p["ssim"]) for p in jxl_pts],
+                [p["bpp"] for p in ox_pts],
+                [ssim_to_db(p["ssim"]) for p in ox_pts],
+            )
+            if jxl_pts
+            else None
+        )
+        bdp_jxl = (
+            bd_psnr(
+                [p["bpp"] for p in jxl_pts],
+                [p["psnr"] for p in jxl_pts],
+                [p["bpp"] for p in ox_pts],
+                [p["psnr"] for p in ox_pts],
+            )
+            if jxl_pts
+            else None
+        )
         summary_rows.append((path.name, bdr_j420, bdr_ssim_j, bdp_j420, bdr_jxl, bdr_ssim_x))
 
         print(f"\n--- {path.name} ({img.width}x{img.height}) ---")
-        print(f"{'Codec':<16} | {'Param':<6} | {'KB':>7} | {'bpp':>5} | {'PSNR':>6} | {'Y-PSNR':>6} | {'SSIM':>6} | {'Enc ms':>7} | {'Dec ms':>7}")
+        print(
+            f"{'Codec':<16} | {'Param':<6} | {'KB':>7} | {'bpp':>5} | {'PSNR':>6} | {'Y-PSNR':>6} | {'SSIM':>6} | {'Enc ms':>7} | {'Dec ms':>7}"
+        )
         print("-" * 102)
-        for label, pts in [("Oxadel", ox_pts), ("JPEG 4:2:0", j420_pts), ("JPEG 4:4:4", j444_pts)] + ([("JXL", jxl_pts)] if jxl_pts else []):
+        for label, pts in [("Oxadel", ox_pts), ("JPEG 4:2:0", j420_pts), ("JPEG 4:4:4", j444_pts)] + (
+            [("JXL", jxl_pts)] if jxl_pts else []
+        ):
             for p in pts:
-                print(f"{label:<16} | {p['param']:<6} | {p['bytes']/1024:7.1f} | {p['bpp']:5.2f} | {p['psnr']:6.2f} | {p['y_psnr']:6.2f} | {p['ssim']:6.4f} | {p['enc_ms']:7.1f} | {p['dec_ms']:7.1f}")
-        print(f"  => Oxadel vs JPEG 4:2:0: PSNR BD-Rate {fmt_bd(bdr_j420, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_j, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}")
+                print(
+                    f"{label:<16} | {p['param']:<6} | {p['bytes'] / 1024:7.1f} | {p['bpp']:5.2f} | {p['psnr']:6.2f} | {p['y_psnr']:6.2f} | {p['ssim']:6.4f} | {p['enc_ms']:7.1f} | {p['dec_ms']:7.1f}"
+                )
+        print(
+            f"  => Oxadel vs JPEG 4:2:0: PSNR BD-Rate {fmt_bd(bdr_j420, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_j, '%')}, BD-PSNR {fmt_bd(bdp_j420, ' dB')}"
+        )
         if has_jxl:
             ms_str = ""
             if args.ms_ssim:
-                bdr_ms_x = bd_rate([p["bpp"] for p in jxl_pts], [ssim_to_db(p["ms_ssim"]) for p in jxl_pts],
-                                   [p["bpp"] for p in ox_pts], [ssim_to_db(p["ms_ssim"]) for p in ox_pts])
+                bdr_ms_x = bd_rate(
+                    [p["bpp"] for p in jxl_pts],
+                    [ssim_to_db(p["ms_ssim"]) for p in jxl_pts],
+                    [p["bpp"] for p in ox_pts],
+                    [ssim_to_db(p["ms_ssim"]) for p in ox_pts],
+                )
                 ms_str = f", MS-SSIM BD-Rate {fmt_bd(bdr_ms_x, '%')}"
-            print(f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}{ms_str}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}")
+            print(
+                f"  => Oxadel vs JXL -e {args.jxl_effort}:  PSNR BD-Rate {fmt_bd(bdr_jxl, '%')}, SSIM BD-Rate {fmt_bd(bdr_ssim_x, '%')}{ms_str}, BD-PSNR {fmt_bd(bdp_jxl, ' dB')}"
+            )
         del orig, img
         gc.collect()
 
     print("\n" + "=" * 102)
     print("BD-RATE SUMMARY (negative BD-Rate / positive BD-PSNR = Oxadel wins)")
-    print(f"{'Image':<22} | {'vs JPEG PSNR':>13} | {'vs JPEG SSIM':>13} | {'JPEG BD-PSNR':>12} | {'vs JXL PSNR':>12} | {'vs JXL SSIM':>12}")
+    print(
+        f"{'Image':<22} | {'vs JPEG PSNR':>13} | {'vs JPEG SSIM':>13} | {'JPEG BD-PSNR':>12} | {'vs JXL PSNR':>12} | {'vs JXL SSIM':>12}"
+    )
     print("-" * 102)
     for name, bdr_j, bdrs_j, bdp_j, bdr_x, bdrs_x in summary_rows:
-        print(f"{name:<22} | {fmt_bd(bdr_j, '%'):>13} | {fmt_bd(bdrs_j, '%'):>13} | {fmt_bd(bdp_j, ' dB'):>12} | {fmt_bd(bdr_x, '%'):>12} | {fmt_bd(bdrs_x, '%'):>12}")
+        print(
+            f"{name:<22} | {fmt_bd(bdr_j, '%'):>13} | {fmt_bd(bdrs_j, '%'):>13} | {fmt_bd(bdp_j, ' dB'):>12} | {fmt_bd(bdr_x, '%'):>12} | {fmt_bd(bdrs_x, '%'):>12}"
+        )
     print("=" * 102)
     return 0
 

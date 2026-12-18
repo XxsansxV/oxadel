@@ -5,9 +5,8 @@ Supports extensions: .oxd and .oxadel
 
 import ctypes
 import os
-import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Union
 
 # Try loading native liboxadel
 _lib = None
@@ -54,12 +53,14 @@ OXADEL_COLOR_YCBCR_444 = 4
 OXADEL_COLOR_YCBCR_420 = 5
 OXADEL_COLOR_XYB = 6
 
+
 # C ABI Structures
 class _OxadelStatus(ctypes.Structure):
     _fields_ = [
         ("code", ctypes.c_int),
         ("message", ctypes.c_char * 256),
     ]
+
 
 class _OxadelImageView(ctypes.Structure):
     _fields_ = [
@@ -70,6 +71,7 @@ class _OxadelImageView(ctypes.Structure):
         ("bytes_per_sample", ctypes.c_uint8),
         ("row_stride", ctypes.c_size_t),
     ]
+
 
 class _OxadelEncodeOptions(ctypes.Structure):
     _fields_ = [
@@ -91,6 +93,7 @@ class _OxadelEncodeOptions(ctypes.Structure):
         ("on_progress", ctypes.c_void_p),
     ]
 
+
 class _OxadelDecodeOptions(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -108,6 +111,7 @@ class _OxadelDecodeOptions(ctypes.Structure):
         ("on_progress", ctypes.c_void_p),
     ]
 
+
 class _OxadelDecodedImage(ctypes.Structure):
     _fields_ = [
         ("pixels", ctypes.POINTER(ctypes.c_uint8)),
@@ -121,6 +125,7 @@ class _OxadelDecodedImage(ctypes.Structure):
         ("metadata_json", ctypes.c_char_p),
         ("metadata_len", ctypes.c_size_t),
     ]
+
 
 if _lib:
     _lib.oxadel_encode_options_init.argtypes = [ctypes.POINTER(_OxadelEncodeOptions)]
@@ -157,7 +162,17 @@ if _lib:
 
 class OxadelImage:
     """Decoded Oxadel image container."""
-    def __init__(self, pixels: bytes, width: int, height: int, channels: int, bit_depth: int = 8, metadata: str = "", was_repaired: bool = False):
+
+    def __init__(
+        self,
+        pixels: bytes,
+        width: int,
+        height: int,
+        channels: int,
+        bit_depth: int = 8,
+        metadata: str = "",
+        was_repaired: bool = False,
+    ):
         self.raw_bytes = pixels
         self.width = width
         self.height = height
@@ -170,6 +185,7 @@ class OxadelImage:
     def pil(self):
         """Convert to PIL Image."""
         from PIL import Image
+
         mode_map = {1: "L", 2: "LA", 3: "RGB", 4: "RGBA"}
         mode = mode_map.get(self.channels, "RGB")
         return Image.frombytes(mode, (self.width, self.height), self.raw_bytes)
@@ -179,12 +195,21 @@ class OxadelImage:
         return save(fp, self, **kwargs)
 
 
-def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int = 0,
-           anti_rot: bool = False, threads: int = 0, metadata: Optional[str] = None,
-           target_bytes: Optional[int] = None, tile_codec: int = 0, color_space: int = 0,
-           min_tile: Optional[int] = None) -> bytes:
+def encode(
+    image: Any,
+    quality: int = 80,
+    lossless: bool = False,
+    max_tile: int = 0,
+    anti_rot: bool = False,
+    threads: int = 0,
+    metadata: str | None = None,
+    target_bytes: int | None = None,
+    tile_codec: int = 0,
+    color_space: int = 0,
+    min_tile: int | None = None,
+) -> bytes:
     """Encode an image into Oxadel (.oxd / .oxadel) format.
-    
+
     If target_bytes is provided, native C bisection rate control automatically discovers
     the highest visual quality that stays within the budget.
     """
@@ -206,7 +231,11 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     else:
         raise TypeError("Expected PIL Image or OxadelImage")
 
-    raw_buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data) if not isinstance(data, bytes) else ctypes.create_string_buffer(data, len(data))
+    raw_buf = (
+        (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
+        if not isinstance(data, bytes)
+        else ctypes.create_string_buffer(data, len(data))
+    )
     view = _OxadelImageView()
     view.data = ctypes.addressof(raw_buf)
     view.width = width
@@ -249,8 +278,9 @@ def encode(image: Any, quality: int = 80, lossless: bool = False, max_tile: int 
     return result
 
 
-def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0,
-           roi: Optional[tuple] = None, target_layer: int = 0) -> OxadelImage:
+def decode(
+    data: Union[bytes, bytearray, memoryview], threads: int = 0, roi: tuple | None = None, target_layer: int = 0
+) -> OxadelImage:
     """Decode an Oxadel (.oxd / .oxadel) byte stream.
 
     Optionally pass ``roi=(x, y, width, height)`` for tile-selective decoding
@@ -285,7 +315,9 @@ def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0,
         raw_pixels = bytes(ctypes.string_at(out_img.pixels, out_img.pixel_bytes))
         metadata_str = ""
         if out_img.metadata_json and out_img.metadata_len > 0:
-            metadata_str = ctypes.string_at(out_img.metadata_json, out_img.metadata_len).decode("utf-8", errors="replace")
+            metadata_str = ctypes.string_at(out_img.metadata_json, out_img.metadata_len).decode(
+                "utf-8", errors="replace"
+            )
 
         return OxadelImage(
             pixels=raw_pixels,
@@ -300,7 +332,8 @@ def decode(data: Union[bytes, bytearray, memoryview], threads: int = 0,
         _lib.oxadel_free_image(ctypes.byref(out_img))
 
 
-import builtins
+import builtins  # noqa: E402
+
 
 def open(fp: Union[str, Path, bytes]):
     """Open an Oxadel image file and return an OxadelImage."""
@@ -319,7 +352,7 @@ def save(fp: Union[str, Path], image: Any, **kwargs):
         f.write(data)
 
 
-def inspect(data: bytes) -> Dict[str, Any]:
+def inspect(data: bytes) -> dict[str, Any]:
     """Parse container headers and metadata without full decompression."""
     if len(data) < 64:
         raise ValueError("Oxadel header too small")

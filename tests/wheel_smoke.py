@@ -9,10 +9,10 @@ _tests_dir = str(Path(__file__).resolve().parent)
 if sys.path and sys.path[0] == _tests_dir:
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
-import numpy as np
-from PIL import Image
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
 
-import oxadel
+import oxadel  # noqa: E402
 
 
 def main():

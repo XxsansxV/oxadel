@@ -4,12 +4,14 @@ Enables PIL.Image.open("photo.oxd"), PIL.Image.open("photo.oxadel"),
 and image.save("output.oxd").
 """
 
-from io import BytesIO
 from PIL import Image, ImageFile
+
 from .api import decode, encode
+
 
 def _accept(prefix: bytes) -> bool:
     return len(prefix) >= 4 and prefix[:4] == b"OXAD"
+
 
 class OxadelImageFile(ImageFile.ImageFile):
     format = "OXADEL"
@@ -32,6 +34,7 @@ class OxadelImageFile(ImageFile.ImageFile):
             self._decoded.readonly = True
         return Image.Image.load(self)
 
+
 def _save(im: Image.Image, fp, filename):
     quality = im.encoderinfo.get("quality", 80)
     lossless = im.encoderinfo.get("lossless", False)
@@ -39,9 +42,9 @@ def _save(im: Image.Image, fp, filename):
     anti_rot = im.encoderinfo.get("anti_rot", False)
     threads = im.encoderinfo.get("threads", 0)
 
-    data = encode(im, quality=quality, lossless=lossless, max_tile=max_tile,
-                  anti_rot=anti_rot, threads=threads)
+    data = encode(im, quality=quality, lossless=lossless, max_tile=max_tile, anti_rot=anti_rot, threads=threads)
     fp.write(data)
+
 
 # Register with Pillow
 Image.register_open(OxadelImageFile.format, OxadelImageFile, _accept)

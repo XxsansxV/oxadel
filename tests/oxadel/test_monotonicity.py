@@ -10,20 +10,22 @@ Ensures that:
 import math
 import unittest
 from pathlib import Path
+
 from PIL import Image
 
 import oxadel
 
+
 def calculate_psnr(im1, im2):
     b1 = im1.tobytes()
     b2 = im2.tobytes()
-    mse = sum((x - y) ** 2 for x, y in zip(b1, b2)) / len(b1)
+    mse = sum((x - y) ** 2 for x, y in zip(b1, b2, strict=True)) / len(b1)
     if mse == 0:
         return float("inf")
-    return 10.0 * math.log10((255.0 ** 2) / mse)
+    return 10.0 * math.log10((255.0**2) / mse)
+
 
 class TestOxadelMonotonicity(unittest.TestCase):
-
     def setUp(self):
         # Create a small synthetic gradient image
         w, h = 96, 64
@@ -52,28 +54,26 @@ class TestOxadelMonotonicity(unittest.TestCase):
         # 1. Monotonicity of file size
         for i in range(1, len(sizes)):
             self.assertGreaterEqual(
-                sizes[i], sizes[i - 1],
-                f"{name}: Size inversion at Q{quality_ladder[i]} ({sizes[i]} B) vs Q{quality_ladder[i-1]} ({sizes[i-1]} B)"
+                sizes[i],
+                sizes[i - 1],
+                f"{name}: Size inversion at Q{quality_ladder[i]} ({sizes[i]} B) vs Q{quality_ladder[i - 1]} ({sizes[i - 1]} B)",
             )
 
         # 2. Monotonicity of PSNR
         for i in range(1, len(sizes)):
             self.assertGreaterEqual(
-                psnrs[i], psnrs[i - 1] - 0.25, # Allow tiny rounding margin across color spaces
-                f"{name}: Quality regression at Q{quality_ladder[i]} ({psnrs[i]:.2f} dB) vs Q{quality_ladder[i-1]} ({psnrs[i-1]:.2f} dB)"
+                psnrs[i],
+                psnrs[i - 1] - 0.25,  # Allow tiny rounding margin across color spaces
+                f"{name}: Quality regression at Q{quality_ladder[i]} ({psnrs[i]:.2f} dB) vs Q{quality_ladder[i - 1]} ({psnrs[i - 1]:.2f} dB)",
             )
 
         # 3. Q99 vs Lossless Contract: size(Q99) <= size(lossless)
         self.assertLessEqual(
-            sizes[-1], ll_size,
-            f"{name}: size(Q99) ({sizes[-1]} B) must not exceed size(lossless) ({ll_size} B)"
+            sizes[-1], ll_size, f"{name}: size(Q99) ({sizes[-1]} B) must not exceed size(lossless) ({ll_size} B)"
         )
 
         # 4. Lossless bit-exactness
-        self.assertEqual(
-            img.tobytes(), dec_ll.tobytes(),
-            f"{name}: Lossless reconstruction must be 100% bit-exact"
-        )
+        self.assertEqual(img.tobytes(), dec_ll.tobytes(), f"{name}: Lossless reconstruction must be 100% bit-exact")
 
     def test_gradient_monotonicity(self):
         self._verify_image_monotonicity(self.gradient, "Gradient")
@@ -113,6 +113,7 @@ class TestOxadelMonotonicity(unittest.TestCase):
         if p.exists():
             img = Image.open(p).convert("RGB")
             self._verify_image_monotonicity(img, "Synthetic UI Full")
+
 
 if __name__ == "__main__":
     unittest.main()

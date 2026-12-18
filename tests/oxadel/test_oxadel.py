@@ -4,16 +4,16 @@ Zero external dependencies (pure Python + Pillow).
 """
 
 import math
-import sys
 import unittest
 from io import BytesIO
 from pathlib import Path
+
 from PIL import Image
 
 import oxadel
 
-class TestOxadelEngine(unittest.TestCase):
 
+class TestOxadelEngine(unittest.TestCase):
     def setUp(self):
         # Create a synthetic RGB gradient test image
         w, h = 128, 128
@@ -59,9 +59,9 @@ class TestOxadelEngine(unittest.TestCase):
         dec_bytes = decoded.pil.tobytes()
 
         # Compute MSE & PSNR
-        diffs = [abs(a - b) for a, b in zip(orig_bytes, dec_bytes)]
+        diffs = [abs(a - b) for a, b in zip(orig_bytes, dec_bytes, strict=True)]
         mse = sum(d * d for d in diffs) / len(diffs)
-        psnr = 10.0 * math.log10((255.0 ** 2) / mse) if mse > 0 else 999.0
+        psnr = 10.0 * math.log10((255.0**2) / mse) if mse > 0 else 999.0
         self.assertGreater(psnr, 38.0, f"Q92 with 4:4:4 YCoCg-R must achieve high fidelity (got {psnr:.2f} dB)")
 
     def test_pillow_integration(self):
@@ -136,7 +136,9 @@ class TestOxadelEngine(unittest.TestCase):
     def test_monotonicity_across_quality_ladder(self):
         """Size and visual fidelity (PSNR) must be strictly monotonic across the quality range on natural content."""
         # Use a photographic patch or natural crop
-        lake_path = Path(__file__).resolve().parents[2] / "tests" / "data" / "standard" / "test_glacier_lake_original.png"
+        lake_path = (
+            Path(__file__).resolve().parents[2] / "tests" / "data" / "standard" / "test_glacier_lake_original.png"
+        )
         if lake_path.exists():
             test_img = Image.open(lake_path).crop((100, 100, 356, 356)).convert("RGB")
         else:
@@ -149,9 +151,9 @@ class TestOxadelEngine(unittest.TestCase):
         for q in [50, 65, 75, 85, 90, 95]:
             data = oxadel.encode(test_img, quality=q)
             dec = oxadel.decode(data)
-            diffs = [abs(a - b) for a, b in zip(orig_bytes, dec.pil.tobytes())]
+            diffs = [abs(a - b) for a, b in zip(orig_bytes, dec.pil.tobytes(), strict=True)]
             mse = sum(d * d for d in diffs) / len(diffs)
-            psnr = 10.0 * math.log10((255.0 ** 2) / mse) if mse > 0 else 999.0
+            psnr = 10.0 * math.log10((255.0**2) / mse) if mse > 0 else 999.0
             sz = len(data)
 
             self.assertGreaterEqual(sz, prev_sz, f"Size inversion at Q{q}: {sz} < {prev_sz}")
@@ -176,6 +178,7 @@ class TestOxadelEngine(unittest.TestCase):
         self.assertEqual((full.width, full.height), (self.img.width, self.img.height))
         self.assertEqual((med.width, med.height), (self.img.width, self.img.height))
         self.assertEqual((coarse.width, coarse.height), (self.img.width, self.img.height))
+
 
 if __name__ == "__main__":
     unittest.main()
