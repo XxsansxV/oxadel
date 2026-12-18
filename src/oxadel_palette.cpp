@@ -1,12 +1,14 @@
 #include "oxadel_palette.hpp"
-#include <cstring>
-#include <unordered_map>
+
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <unordered_map>
 
 namespace oxadel::palette {
 
-bool is_solid_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels, uint8_t* out_color) {
+bool is_solid_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels,
+                   uint8_t* out_color) {
     if (!src || w == 0 || h == 0 || channels == 0) return false;
 
     const uint8_t* first_px = src;
@@ -41,10 +43,8 @@ bool encode(const uint8_t* src, size_t src_size, std::vector<uint8_t>& dst) {
     std::fill(head.begin(), head.end(), -1);
 
     auto hash4 = [](const uint8_t* p) -> uint32_t {
-        uint32_t v = static_cast<uint32_t>(p[0]) |
-                    (static_cast<uint32_t>(p[1]) << 8) |
-                    (static_cast<uint32_t>(p[2]) << 16) |
-                    (static_cast<uint32_t>(p[3]) << 24);
+        uint32_t v = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                     (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
         return (v * 2654435761u) >> (32 - kHashBits);
     };
 
@@ -56,12 +56,9 @@ bool encode(const uint8_t* src, size_t src_size, std::vector<uint8_t>& dst) {
         int32_t ref = head[h];
         head[h] = static_cast<int32_t>(ip);
 
-        if (ref >= 0 && (ip - ref) <= 65535 && (ip - ref) > 0 &&
-            src[ref + 0] == src[ip + 0] &&
-            src[ref + 1] == src[ip + 1] &&
-            src[ref + 2] == src[ip + 2] &&
+        if (ref >= 0 && (ip - ref) <= 65535 && (ip - ref) > 0 && src[ref + 0] == src[ip + 0] &&
+            src[ref + 1] == src[ip + 1] && src[ref + 2] == src[ip + 2] &&
             src[ref + 3] == src[ip + 3]) {
-            
             size_t match_len = 4;
             while (ip + match_len < src_size && src[ref + match_len] == src[ip + match_len]) {
                 match_len++;
@@ -76,7 +73,10 @@ bool encode(const uint8_t* src, size_t src_size, std::vector<uint8_t>& dst) {
 
             if (lit_len >= 15) {
                 size_t rem_lit = lit_len - 15;
-                while (rem_lit >= 255) { dst.push_back(255); rem_lit -= 255; }
+                while (rem_lit >= 255) {
+                    dst.push_back(255);
+                    rem_lit -= 255;
+                }
                 dst.push_back(static_cast<uint8_t>(rem_lit));
             }
             if (lit_len > 0) {
@@ -88,7 +88,10 @@ bool encode(const uint8_t* src, size_t src_size, std::vector<uint8_t>& dst) {
 
             if (match_len - 4 >= 15) {
                 size_t rem_match = match_len - 4 - 15;
-                while (rem_match >= 255) { dst.push_back(255); rem_match -= 255; }
+                while (rem_match >= 255) {
+                    dst.push_back(255);
+                    rem_match -= 255;
+                }
                 dst.push_back(static_cast<uint8_t>(rem_match));
             }
 
@@ -105,7 +108,10 @@ bool encode(const uint8_t* src, size_t src_size, std::vector<uint8_t>& dst) {
         dst.push_back(token);
         if (lit_len >= 15) {
             size_t rem_lit = lit_len - 15;
-            while (rem_lit >= 255) { dst.push_back(255); rem_lit -= 255; }
+            while (rem_lit >= 255) {
+                dst.push_back(255);
+                rem_lit -= 255;
+            }
             dst.push_back(static_cast<uint8_t>(rem_lit));
         }
         dst.insert(dst.end(), src + anchor, src + anchor + lit_len);
@@ -123,7 +129,10 @@ bool decode(const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size) {
         uint8_t token = in[ip++];
         size_t lit_len = token >> 4;
         if (lit_len == 15) {
-            while (ip < in_size && in[ip] == 255) { lit_len += 255; ip++; }
+            while (ip < in_size && in[ip] == 255) {
+                lit_len += 255;
+                ip++;
+            }
             if (ip >= in_size) return false;
             lit_len += in[ip++];
         }
@@ -141,7 +150,10 @@ bool decode(const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size) {
 
         size_t match_len = (token & 0x0F) + 4;
         if ((token & 0x0F) == 15) {
-            while (ip < in_size && in[ip] == 255) { match_len += 255; ip++; }
+            while (ip < in_size && in[ip] == 255) {
+                match_len += 255;
+                ip++;
+            }
             if (ip >= in_size) return false;
             match_len += in[ip++];
         }
@@ -156,12 +168,12 @@ bool decode(const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size) {
     return (op == out_size);
 }
 
-} // namespace lz
+}  // namespace lz
 
 namespace ctx_rc {
 
 struct BinModel {
-    uint16_t prob = 2048; // P(bit == 0) in [1, 4095]
+    uint16_t prob = 2048;  // P(bit == 0) in [1, 4095]
     inline void update(int bit) {
         if (!bit) {
             const uint16_t d = static_cast<uint16_t>((4096u - prob) >> 5);
@@ -231,7 +243,7 @@ struct BinRangeDecoder {
         }
         data = d;
         limit = sz;
-        pos = 1; // skip initial cache byte
+        pos = 1;  // skip initial cache byte
         code = 0;
         for (int i = 0; i < 4; ++i) {
             code = (code << 8) | data[pos++];
@@ -269,7 +281,8 @@ inline int tree_bits_for(uint16_t num_cols) {
     return bits;
 }
 
-bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols, std::vector<uint8_t>& dst) {
+bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols,
+            std::vector<uint8_t>& dst) {
     if (!indices || w == 0 || h == 0 || num_cols < 2 || num_cols > 256) return false;
     BinRangeEncoder enc;
     enc.output.reserve(std::max<size_t>(64, (static_cast<size_t>(w) * h) / 8));
@@ -290,8 +303,8 @@ bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols, s
                 const uint32_t b5 = (row_n && x + 1 < w) ? (row_n[x + 1] & 1u) : b2;
                 const uint32_t b6 = (row_n && x >= 2) ? (row_n[x - 2] & 1u) : b4;
                 const uint32_t b7 = (row_n && x + 2 < w) ? (row_n[x + 2] & 1u) : b5;
-                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) |
-                                     (b4 << 4) | (b5 << 5) | (b6 << 6) | (b7 << 7);
+                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) | (b4 << 4) |
+                                     (b5 << 5) | (b6 << 6) | (b7 << 7);
                 enc.encode(row[x] & 1, models[ctx]);
             }
         }
@@ -306,13 +319,12 @@ bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols, s
             const uint8_t* row_n = (y >= 1) ? (indices + static_cast<size_t>(y - 1) * w) : nullptr;
             for (uint32_t x = 0; x < w; ++x) {
                 const uint8_t val = row[x];
-                const uint8_t cW  = (x >= 1) ? row[x - 1] : 0;
-                const uint8_t cN  = row_n ? row_n[x] : cW;
+                const uint8_t cW = (x >= 1) ? row[x - 1] : 0;
+                const uint8_t cN = row_n ? row_n[x] : cW;
                 const uint8_t cNW = (row_n && x >= 1) ? row_n[x - 1] : cN;
                 const uint8_t cNE = (row_n && x + 1 < w) ? row_n[x + 1] : cN;
-                const uint32_t mctx = ((cW == cN) ? 0u : 1u) |
-                                      ((cNW == cW) ? 0u : 2u) |
-                                      ((cNE == cN) ? 0u : 4u);
+                const uint32_t mctx =
+                    ((cW == cN) ? 0u : 1u) | ((cNW == cW) ? 0u : 2u) | ((cNE == cN) ? 0u : 4u);
 
                 if (val == cW) {
                     enc.encode(1, m_w[mctx]);
@@ -363,7 +375,8 @@ bool encode(const uint8_t* indices, uint32_t w, uint32_t h, uint16_t num_cols, s
     return true;
 }
 
-bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t num_cols, uint8_t* out) {
+bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t num_cols,
+            uint8_t* out) {
     if (!in || !out || w == 0 || h == 0 || num_cols < 2 || num_cols > 256) return false;
     BinRangeDecoder dec;
     if (!dec.init(in, in_size)) return false;
@@ -383,8 +396,8 @@ bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t 
                 const uint32_t b5 = (row_n && x + 1 < w) ? (row_n[x + 1] & 1u) : b2;
                 const uint32_t b6 = (row_n && x >= 2) ? (row_n[x - 2] & 1u) : b4;
                 const uint32_t b7 = (row_n && x + 2 < w) ? (row_n[x + 2] & 1u) : b5;
-                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) |
-                                     (b4 << 4) | (b5 << 5) | (b6 << 6) | (b7 << 7);
+                const uint32_t ctx = b0 | (b1 << 1) | (b2 << 2) | (b3 << 3) | (b4 << 4) |
+                                     (b5 << 5) | (b6 << 6) | (b7 << 7);
                 row[x] = static_cast<uint8_t>(dec.decode(models[ctx]));
                 if (dec.error) return false;
             }
@@ -398,13 +411,12 @@ bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t 
             uint8_t* row = out + static_cast<size_t>(y) * w;
             const uint8_t* row_n = (y >= 1) ? (out + static_cast<size_t>(y - 1) * w) : nullptr;
             for (uint32_t x = 0; x < w; ++x) {
-                const uint8_t cW  = (x >= 1) ? row[x - 1] : 0;
-                const uint8_t cN  = row_n ? row_n[x] : cW;
+                const uint8_t cW = (x >= 1) ? row[x - 1] : 0;
+                const uint8_t cN = row_n ? row_n[x] : cW;
                 const uint8_t cNW = (row_n && x >= 1) ? row_n[x - 1] : cN;
                 const uint8_t cNE = (row_n && x + 1 < w) ? row_n[x + 1] : cN;
-                const uint32_t mctx = ((cW == cN) ? 0u : 1u) |
-                                      ((cNW == cW) ? 0u : 2u) |
-                                      ((cNE == cN) ? 0u : 4u);
+                const uint32_t mctx =
+                    ((cW == cN) ? 0u : 1u) | ((cNW == cW) ? 0u : 2u) | ((cNE == cN) ? 0u : 4u);
 
                 if (dec.decode(m_w[mctx])) {
                     if (dec.error) return false;
@@ -454,13 +466,13 @@ bool decode(const uint8_t* in, size_t in_size, uint32_t w, uint32_t h, uint16_t 
     return !dec.error;
 }
 
-} // namespace ctx_rc
+}  // namespace ctx_rc
 
-} // anonymous namespace
+}  // anonymous namespace
 
-bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels,
-                         std::vector<uint8_t>& out_payload, size_t max_allowed_bytes,
-                         uint8_t quality, double* out_sse) {
+bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t stride,
+                         uint8_t channels, std::vector<uint8_t>& out_payload,
+                         size_t max_allowed_bytes, uint8_t quality, double* out_sse) {
     out_payload.clear();
     if (out_sse) *out_sse = 0.0;
     if (!src || w == 0 || h == 0 || channels == 0 || channels > 4) return false;
@@ -492,7 +504,7 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
             auto it = col_to_stat.find(key);
             if (it == col_to_stat.end()) {
                 if (quality >= 95 && stats.size() >= 256) return false;
-                if (stats.size() >= 1024) return false; // Too many colors: photographic content
+                if (stats.size() >= 1024) return false;  // Too many colors: photographic content
                 uint32_t idx = static_cast<uint32_t>(stats.size());
                 col_to_stat[key] = idx;
                 ColorStat cs{key, 1, {0}};
@@ -505,9 +517,8 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
     }
 
     // Sort colors by frequency descending once
-    std::sort(stats.begin(), stats.end(), [](const ColorStat& a, const ColorStat& b) {
-        return a.count > b.count;
-    });
+    std::sort(stats.begin(), stats.end(),
+              [](const ColorStat& a, const ColorStat& b) { return a.count > b.count; });
 
     auto build_payload_for_k = [&](uint16_t K, std::vector<uint8_t>& payload, double& sse) -> bool {
         std::unordered_map<uint64_t, uint8_t> col_to_idx;
@@ -586,15 +597,16 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
         match_bytes.reserve(indices.size() / 2 + 16);
         for (uint32_t y = 0; y < h; ++y) {
             const uint8_t* cur_row = indices.data() + static_cast<size_t>(y) * w;
-            if (y > 0 && std::memcmp(cur_row, indices.data() + static_cast<size_t>(y - 1) * w, w) == 0) {
-                match_bytes.push_back(0xFF); // TAG: MATCH_PREV_ROW
+            if (y > 0 &&
+                std::memcmp(cur_row, indices.data() + static_cast<size_t>(y - 1) * w, w) == 0) {
+                match_bytes.push_back(0xFF);  // TAG: MATCH_PREV_ROW
             } else {
-                match_bytes.push_back(0x00); // TAG: LITERAL_ROW
+                match_bytes.push_back(0x00);  // TAG: LITERAL_ROW
                 if (num_cols <= 4) {
                     uint32_t x = 0;
                     while (x + 4 <= w) {
-                        uint8_t b = (cur_row[x] & 3) | ((cur_row[x+1] & 3) << 2) |
-                                    ((cur_row[x+2] & 3) << 4) | ((cur_row[x+3] & 3) << 6);
+                        uint8_t b = (cur_row[x] & 3) | ((cur_row[x + 1] & 3) << 2) |
+                                    ((cur_row[x + 2] & 3) << 4) | ((cur_row[x + 3] & 3) << 6);
                         match_bytes.push_back(b);
                         x += 4;
                     }
@@ -602,7 +614,7 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
                 } else if (num_cols <= 16) {
                     uint32_t x = 0;
                     while (x + 2 <= w) {
-                        uint8_t b = (cur_row[x] & 0xF) | ((cur_row[x+1] & 0xF) << 4);
+                        uint8_t b = (cur_row[x] & 0xF) | ((cur_row[x + 1] & 0xF) << 4);
                         match_bytes.push_back(b);
                         x += 2;
                     }
@@ -617,17 +629,18 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
         std::vector<uint8_t> lz_bytes;
         bool lz_ok = lz::encode(indices.data(), indices.size(), lz_bytes);
 
-        // Mode 4: 2D Contextual Adaptive Range Coder (JBIG-style binary / neighbor-match multi-color)
+        // Mode 4: 2D Contextual Adaptive Range Coder (JBIG-style binary / neighbor-match
+        // multi-color)
         std::vector<uint8_t> rc_bytes;
         bool rc_ok = ctx_rc::encode(indices.data(), w, h, num_cols, rc_bytes);
 
         const size_t pal_table_bytes = static_cast<size_t>(num_cols) * channels;
-        const size_t rle_total   = 2 + pal_table_bytes + 1 + rle_bytes.size();
-        const size_t raw_total   = 2 + pal_table_bytes + 1 + indices.size();
+        const size_t rle_total = 2 + pal_table_bytes + 1 + rle_bytes.size();
+        const size_t raw_total = 2 + pal_table_bytes + 1 + indices.size();
         const size_t match_total = 2 + pal_table_bytes + 1 + match_bytes.size();
-        const size_t lz_total    = lz_ok ? (2 + pal_table_bytes + 1 + lz_bytes.size()) : SIZE_MAX;
-        const size_t rc_total    = rc_ok ? (2 + pal_table_bytes + 1 + rc_bytes.size()) : SIZE_MAX;
-        const size_t best_total  = std::min({rle_total, raw_total, match_total, lz_total, rc_total});
+        const size_t lz_total = lz_ok ? (2 + pal_table_bytes + 1 + lz_bytes.size()) : SIZE_MAX;
+        const size_t rc_total = rc_ok ? (2 + pal_table_bytes + 1 + rc_bytes.size()) : SIZE_MAX;
+        const size_t best_total = std::min({rle_total, raw_total, match_total, lz_total, rc_total});
 
         if (max_allowed_bytes > 0 && best_total >= max_allowed_bytes) {
             return false;
@@ -643,19 +656,19 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
         }
 
         if (best_total == rc_total) {
-            payload.push_back(4); // 4 = 2D Contextual Adaptive Range Coder
+            payload.push_back(4);  // 4 = 2D Contextual Adaptive Range Coder
             payload.insert(payload.end(), rc_bytes.begin(), rc_bytes.end());
         } else if (best_total == lz_total) {
-            payload.push_back(3); // 3 = LZ Match Coder (Deflate/LZ4 style)
+            payload.push_back(3);  // 3 = LZ Match Coder (Deflate/LZ4 style)
             payload.insert(payload.end(), lz_bytes.begin(), lz_bytes.end());
         } else if (best_total == match_total) {
-            payload.push_back(2); // 2 = Row-Copy Match Packed (Screen Content)
+            payload.push_back(2);  // 2 = Row-Copy Match Packed (Screen Content)
             payload.insert(payload.end(), match_bytes.begin(), match_bytes.end());
         } else if (best_total == rle_total) {
-            payload.push_back(0); // 0 = RLE
+            payload.push_back(0);  // 0 = RLE
             payload.insert(payload.end(), rle_bytes.begin(), rle_bytes.end());
         } else {
-            payload.push_back(1); // 1 = Raw indices
+            payload.push_back(1);  // 1 = Raw indices
             payload.insert(payload.end(), indices.begin(), indices.end());
         }
 
@@ -664,14 +677,19 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
 
     uint16_t target_k = 256;
     if (quality < 95) {
-        if (quality <= 35) target_k = 16;
-        else if (quality <= 55) target_k = 32;
-        else if (quality <= 75) target_k = 64;
-        else if (quality <= 88) target_k = 128;
-        else target_k = 256;
+        if (quality <= 35)
+            target_k = 16;
+        else if (quality <= 55)
+            target_k = 32;
+        else if (quality <= 75)
+            target_k = 64;
+        else if (quality <= 88)
+            target_k = 128;
+        else
+            target_k = 256;
     }
 
-    std::vector<uint16_t> k_cands = { target_k };
+    std::vector<uint16_t> k_cands = {target_k};
     if (target_k < 32 && stats.size() > target_k) {
         k_cands.push_back(32);
     }
@@ -679,9 +697,8 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
         k_cands.push_back(256);
     }
 
-    const double base_step = (quality >= 80) ?
-        (0.35 + (100.0 - quality) / 20.0 * 1.65) :
-        std::max(2.0, (100.0 - quality) / 10.0);
+    const double base_step = (quality >= 80) ? (0.35 + (100.0 - quality) / 20.0 * 1.65)
+                                             : std::max(2.0, (100.0 - quality) / 10.0);
     const double lambda = 0.85 * base_step * base_step;
 
     double best_rd_cost = 1e18;
@@ -709,8 +726,8 @@ bool encode_palette_tile(const uint8_t* src, uint32_t w, uint32_t h, uint32_t st
 
 namespace {
 
-bool unpack_palette_indices(const uint8_t* body, size_t body_size,
-                            uint16_t num_cols, uint32_t w, uint32_t h, uint8_t* out_indices) {
+bool unpack_palette_indices(const uint8_t* body, size_t body_size, uint16_t num_cols, uint32_t w,
+                            uint32_t h, uint8_t* out_indices) {
     if (!body || body_size < 1 || !out_indices) return false;
     const uint8_t enc_mode = body[0];
     const size_t total_px = static_cast<size_t>(w) * h;
@@ -799,12 +816,16 @@ bool unpack_palette_indices(const uint8_t* body, size_t body_size,
     return true;
 }
 
-} // namespace
+}  // namespace
 
-bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_t w, uint32_t h, uint32_t stride, uint8_t channels) {
-    if (!data || channels == 0 || channels > 4 || size < static_cast<size_t>(2) + channels || !dst || w == 0 || h == 0) return false;
+bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_t w, uint32_t h,
+                         uint32_t stride, uint8_t channels) {
+    if (!data || channels == 0 || channels > 4 || size < static_cast<size_t>(2) + channels ||
+        !dst || w == 0 || h == 0)
+        return false;
 
-    const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
+    const uint16_t num_cols =
+        static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
 
     const size_t pal_bytes = static_cast<size_t>(num_cols) * channels;
@@ -838,20 +859,24 @@ bool decode_palette_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_
         for (uint32_t x = 0; x < w; ++x) {
             const uint8_t idx = indices[static_cast<size_t>(y) * w + x];
             if (idx >= num_cols) return false;
-            std::memcpy(row + static_cast<size_t>(x) * channels, pal_ptr + static_cast<size_t>(idx) * channels, channels);
+            std::memcpy(row + static_cast<size_t>(x) * channels,
+                        pal_ptr + static_cast<size_t>(idx) * channels, channels);
         }
     }
 
     return true;
 }
 
-bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
-                               int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane, uint8_t* a_plane,
-                               uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint32_t full_w, uint8_t channels) {
+bool decode_palette_tile_ycocg(const uint8_t* data, size_t size, int16_t* y_plane,
+                               int16_t* co_plane, int16_t* cg_plane, uint8_t* a_plane, uint32_t x0,
+                               uint32_t y0, uint32_t w, uint32_t h, uint32_t full_w,
+                               uint8_t channels) {
     if (!data || channels < 3 || channels > 4 || size < static_cast<size_t>(2) + channels ||
-        !y_plane || !co_plane || !cg_plane || w == 0 || h == 0) return false;
+        !y_plane || !co_plane || !cg_plane || w == 0 || h == 0)
+        return false;
 
-    const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
+    const uint16_t num_cols =
+        static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
 
     const size_t pal_bytes = static_cast<size_t>(num_cols) * channels;
@@ -871,13 +896,13 @@ bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
         const int16_t g = pal_ptr[k * channels + 1];
         const int16_t b = pal_ptr[k * channels + 2];
         const int16_t co = r - b;
-        const int16_t t  = b + (co >> 1);
+        const int16_t t = b + (co >> 1);
         const int16_t cg = g - t;
-        const int16_t y  = t + (cg >> 1);
-        pal_converted[k].y  = y;
+        const int16_t y = t + (cg >> 1);
+        pal_converted[k].y = y;
         pal_converted[k].co = co;
         pal_converted[k].cg = cg;
-        pal_converted[k].a  = (channels == 4 && a_plane) ? pal_ptr[k * channels + 3] : 255;
+        pal_converted[k].a = (channels == 4 && a_plane) ? pal_ptr[k * channels + 3] : 255;
     }
 
     if (num_cols == 1) {
@@ -886,7 +911,7 @@ bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
             const size_t row_start = static_cast<size_t>(y0 + ly) * full_w + x0;
             for (uint32_t lx = 0; lx < w; ++lx) {
                 const size_t idx = row_start + lx;
-                y_plane[idx]  = col.y;
+                y_plane[idx] = col.y;
                 co_plane[idx] = col.co;
                 cg_plane[idx] = col.cg;
                 if (channels == 4 && a_plane) a_plane[idx] = col.a;
@@ -912,7 +937,7 @@ bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
             const uint8_t c_idx = indices[static_cast<size_t>(ly) * w + lx];
             if (c_idx >= num_cols) return false;
             const auto& col = pal_converted[c_idx];
-            y_plane[idx]  = col.y;
+            y_plane[idx] = col.y;
             co_plane[idx] = col.co;
             cg_plane[idx] = col.cg;
             if (channels == 4 && a_plane) a_plane[idx] = col.a;
@@ -922,14 +947,16 @@ bool decode_palette_tile_ycocg(const uint8_t* data, size_t size,
     return true;
 }
 
-bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
-                                  uint8_t* y_plane, uint8_t* cb_sub, uint8_t* cr_sub, uint8_t* a_plane,
-                                  uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
-                                  uint32_t full_w, uint32_t full_cw, uint8_t channels) {
+bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size, uint8_t* y_plane,
+                                  uint8_t* cb_sub, uint8_t* cr_sub, uint8_t* a_plane, uint32_t x0,
+                                  uint32_t y0, uint32_t w, uint32_t h, uint32_t full_w,
+                                  uint32_t full_cw, uint8_t channels) {
     if (!data || channels < 3 || channels > 4 || size < static_cast<size_t>(2) + channels ||
-        !y_plane || !cb_sub || !cr_sub || w == 0 || h == 0) return false;
+        !y_plane || !cb_sub || !cr_sub || w == 0 || h == 0)
+        return false;
 
-    const uint16_t num_cols = static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
+    const uint16_t num_cols =
+        static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8);
     if (num_cols == 0 || num_cols > 256) return false;
 
     const size_t pal_bytes = static_cast<size_t>(num_cols) * channels;
@@ -944,10 +971,13 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
         const int32_t b = pal_ptr[2];
 
         // BT.601 integer transform
-        const uint8_t y_val  = static_cast<uint8_t>(std::clamp((19595 * r + 38470 * g + 7471 * b + 32768) >> 16, 0, 255));
-        const uint8_t cb_val = static_cast<uint8_t>(std::clamp((-11059 * r - 21709 * g + 32768 * b + 8388608) >> 16, 0, 255));
-        const uint8_t cr_val = static_cast<uint8_t>(std::clamp((32768 * r - 27439 * g - 5329 * b + 8388608) >> 16, 0, 255));
-        const uint8_t a_val  = (channels == 4 && a_plane && pal_bytes >= 4) ? pal_ptr[3] : 255;
+        const uint8_t y_val = static_cast<uint8_t>(
+            std::clamp((19595 * r + 38470 * g + 7471 * b + 32768) >> 16, 0, 255));
+        const uint8_t cb_val = static_cast<uint8_t>(
+            std::clamp((-11059 * r - 21709 * g + 32768 * b + 8388608) >> 16, 0, 255));
+        const uint8_t cr_val = static_cast<uint8_t>(
+            std::clamp((32768 * r - 27439 * g - 5329 * b + 8388608) >> 16, 0, 255));
+        const uint8_t a_val = (channels == 4 && a_plane && pal_bytes >= 4) ? pal_ptr[3] : 255;
 
         // Fill Y
         for (uint32_t ly = 0; ly < h; ++ly) {
@@ -994,10 +1024,13 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
         const int32_t r = c[0];
         const int32_t g = c[1];
         const int32_t b = c[2];
-        lut[i].y  = static_cast<uint8_t>(std::clamp((19595 * r + 38470 * g + 7471 * b + 32768) >> 16, 0, 255));
-        lut[i].cb = static_cast<uint8_t>(std::clamp((-11059 * r - 21709 * g + 32768 * b + 8388608) >> 16, 0, 255));
-        lut[i].cr = static_cast<uint8_t>(std::clamp((32768 * r - 27439 * g - 5329 * b + 8388608) >> 16, 0, 255));
-        lut[i].a  = (channels == 4) ? c[3] : 255;
+        lut[i].y = static_cast<uint8_t>(
+            std::clamp((19595 * r + 38470 * g + 7471 * b + 32768) >> 16, 0, 255));
+        lut[i].cb = static_cast<uint8_t>(
+            std::clamp((-11059 * r - 21709 * g + 32768 * b + 8388608) >> 16, 0, 255));
+        lut[i].cr = static_cast<uint8_t>(
+            std::clamp((32768 * r - 27439 * g - 5329 * b + 8388608) >> 16, 0, 255));
+        lut[i].a = (channels == 4) ? c[3] : 255;
     }
 
     // Write Y plane (and alpha if present)
@@ -1013,7 +1046,8 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
         }
     }
 
-    // Write 4:2:0 subsampled chroma (downsample 2x2 with averaging, exact non-overlapping ownership)
+    // Write 4:2:0 subsampled chroma (downsample 2x2 with averaging, exact non-overlapping
+    // ownership)
     const uint32_t cx0 = (x0 + 1u) / 2u;
     const uint32_t cy0 = (y0 + 1u) / 2u;
     const uint32_t cw_leaf = (x0 + w + 1u) / 2u - cx0;
@@ -1035,12 +1069,14 @@ bool decode_palette_tile_ycbcr420(const uint8_t* data, size_t size,
             const auto& e10 = lut[idx_row1[lx0]];
             const auto& e11 = lut[idx_row1[lx1]];
 
-            cb_sub[c_row_start + lcx] = static_cast<uint8_t>((static_cast<uint32_t>(e00.cb) + e01.cb + e10.cb + e11.cb + 2) >> 2);
-            cr_sub[c_row_start + lcx] = static_cast<uint8_t>((static_cast<uint32_t>(e00.cr) + e01.cr + e10.cr + e11.cr + 2) >> 2);
+            cb_sub[c_row_start + lcx] = static_cast<uint8_t>(
+                (static_cast<uint32_t>(e00.cb) + e01.cb + e10.cb + e11.cb + 2) >> 2);
+            cr_sub[c_row_start + lcx] = static_cast<uint8_t>(
+                (static_cast<uint32_t>(e00.cr) + e01.cr + e10.cr + e11.cr + 2) >> 2);
         }
     }
 
     return true;
 }
 
-} // namespace oxadel::palette
+}  // namespace oxadel::palette

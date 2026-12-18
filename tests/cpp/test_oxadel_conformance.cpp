@@ -1,5 +1,3 @@
-#include "oxadel.h"
-
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -7,15 +5,17 @@
 #include <cstring>
 #include <vector>
 
+#include "oxadel.h"
+
 static int g_failures = 0;
 
-#define CHECK(cond, msg)                                                                  \
-    do {                                                                                  \
-        if (!(cond)) {                                                                    \
-            std::fprintf(stderr, "[CONFORMANCE FAIL] %s (line %d)\n", (msg), __LINE__);   \
-            ++g_failures;                                                                 \
-            return;                                                                       \
-        }                                                                                 \
+#define CHECK(cond, msg)                                                                \
+    do {                                                                                \
+        if (!(cond)) {                                                                  \
+            std::fprintf(stderr, "[CONFORMANCE FAIL] %s (line %d)\n", (msg), __LINE__); \
+            ++g_failures;                                                               \
+            return;                                                                     \
+        }                                                                               \
     } while (0)
 
 static uint32_t read_u32_le(const uint8_t* p) {
@@ -24,7 +24,8 @@ static uint32_t read_u32_le(const uint8_t* p) {
 }
 
 static uint64_t read_u64_le(const uint8_t* p) {
-    return static_cast<uint64_t>(read_u32_le(p)) | (static_cast<uint64_t>(read_u32_le(p + 4)) << 32);
+    return static_cast<uint64_t>(read_u32_le(p)) |
+           (static_cast<uint64_t>(read_u32_le(p + 4)) << 32);
 }
 
 static uint32_t fnv1a_32(const uint8_t* data, size_t n) {
@@ -68,8 +69,10 @@ static std::vector<uint8_t> make_natural_rgb(uint32_t w, uint32_t h) {
             size_t idx = (static_cast<size_t>(y) * w + x) * 3u;
             double nx = static_cast<double>(x) / static_cast<double>(w);
             double ny = static_cast<double>(y) / static_cast<double>(h);
-            int r = static_cast<int>(128.0 + 70.0 * std::sin(nx * 9.0 + ny * 3.0) + 35.0 * std::cos(nx * 23.0));
-            int g = static_cast<int>(120.0 + 80.0 * std::cos(ny * 7.0 - nx * 4.0) + 25.0 * std::sin((nx + ny) * 19.0));
+            int r = static_cast<int>(128.0 + 70.0 * std::sin(nx * 9.0 + ny * 3.0) +
+                                     35.0 * std::cos(nx * 23.0));
+            int g = static_cast<int>(120.0 + 80.0 * std::cos(ny * 7.0 - nx * 4.0) +
+                                     25.0 * std::sin((nx + ny) * 19.0));
             int b = static_cast<int>(110.0 + 75.0 * std::sin((nx - ny) * 11.0) + 40.0 * ny);
             img[idx + 0] = static_cast<uint8_t>(r < 0 ? 0 : (r > 255 ? 255 : r));
             img[idx + 1] = static_cast<uint8_t>(g < 0 ? 0 : (g > 255 ? 255 : g));
@@ -79,14 +82,9 @@ static std::vector<uint8_t> make_natural_rgb(uint32_t w, uint32_t h) {
     return img;
 }
 
-static std::vector<uint8_t> encode_vec(
-    const uint8_t* pixels,
-    uint32_t w,
-    uint32_t h,
-    uint8_t ch,
-    uint8_t bps,
-    const oxadel_encode_options& opt,
-    oxadel_status_code* code_out = nullptr) {
+static std::vector<uint8_t> encode_vec(const uint8_t* pixels, uint32_t w, uint32_t h, uint8_t ch,
+                                       uint8_t bps, const oxadel_encode_options& opt,
+                                       oxadel_status_code* code_out = nullptr) {
     oxadel_image_view view{};
     view.data = pixels;
     view.width = w;
@@ -105,11 +103,10 @@ static std::vector<uint8_t> encode_vec(
     return out;
 }
 
-static std::vector<uint8_t> decode_vec(
-    const std::vector<uint8_t>& oxd,
-    const oxadel_decode_options& opt,
-    oxadel_decoded_image* meta_out = nullptr,
-    oxadel_status_code* code_out = nullptr) {
+static std::vector<uint8_t> decode_vec(const std::vector<uint8_t>& oxd,
+                                       const oxadel_decode_options& opt,
+                                       oxadel_decoded_image* meta_out = nullptr,
+                                       oxadel_status_code* code_out = nullptr) {
     oxadel_decoded_image dec{};
     oxadel_status st = oxadel_decode(oxd.data(), oxd.size(), &opt, &dec);
     if (code_out) *code_out = st.code;
@@ -155,8 +152,8 @@ static void test_ycbcr420_determinism_and_quality() {
     CHECK(dec1 == dec4, "ycbcr420 single-thread vs multi-thread bit-identical decode");
     double p = psnr_u8(img.data(), dec1.data(), img.size());
     CHECK(p > 38.0, "ycbcr420 q85 PSNR > 38 dB");
-    std::printf("  [PASS] ycbcr420_determinism (size=%zu, PSNR=%.2f dB, hash=%08x)\n",
-                oxd1.size(), p, fnv1a_32(dec1.data(), dec1.size()));
+    std::printf("  [PASS] ycbcr420_determinism (size=%zu, PSNR=%.2f dB, hash=%08x)\n", oxd1.size(),
+                p, fnv1a_32(dec1.data(), dec1.size()));
 }
 
 static void test_xyb_determinism_and_progressive() {
@@ -234,9 +231,11 @@ static void test_lossless_rgba_and_roi() {
     oxadel_decoded_image meta{};
     auto roi = decode_vec(oxd, dopt, &meta, &st);
     CHECK(st == OXADEL_STATUS_OK, "lossless rgba roi decode ok");
-    CHECK(meta.width == dopt.roi_width && meta.height == dopt.roi_height && meta.channels == 4, "roi metadata exact");
+    CHECK(meta.width == dopt.roi_width && meta.height == dopt.roi_height && meta.channels == 4,
+          "roi metadata exact");
     for (uint32_t y = 0; y < dopt.roi_height; ++y) {
-        const uint8_t* src_row = rgba.data() + ((static_cast<size_t>(dopt.roi_y + y) * w) + dopt.roi_x) * 4u;
+        const uint8_t* src_row =
+            rgba.data() + ((static_cast<size_t>(dopt.roi_y + y) * w) + dopt.roi_x) * 4u;
         const uint8_t* roi_row = roi.data() + static_cast<size_t>(y) * dopt.roi_width * 4u;
         CHECK(std::memcmp(src_row, roi_row, static_cast<size_t>(dopt.roi_width) * 4u) == 0,
               "lossless rgba roi pixel-exact match");
@@ -355,10 +354,11 @@ static void test_antirot_two_tile_repair() {
     oxadel_decode_options_init(&dopt);
     oxadel_decoded_image meta{};
     auto repaired = decode_vec(corrupted, dopt, &meta, &st);
-    CHECK(st == OXADEL_STATUS_OK && repaired == img, "anti-rot 2-tile corruption repaired bit-exactly");
+    CHECK(st == OXADEL_STATUS_OK && repaired == img,
+          "anti-rot 2-tile corruption repaired bit-exactly");
     CHECK(meta.was_repaired != 0, "was_repaired flag set after Anti-Rot recovery");
-    std::printf("  [PASS] antirot_two_tile_repair (leaves=%u, was_repaired=%u)\n",
-                leaf_count, static_cast<unsigned>(meta.was_repaired));
+    std::printf("  [PASS] antirot_two_tile_repair (leaves=%u, was_repaired=%u)\n", leaf_count,
+                static_cast<unsigned>(meta.was_repaired));
 }
 
 int main() {

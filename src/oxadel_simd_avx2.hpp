@@ -18,7 +18,8 @@ namespace oxadel::simd {
 // Always implemented in baseline (non-AVX2) code so calling it on pre-AVX2 CPUs is safe.
 bool has_avx2();
 
-// Test-only override: -1 = auto (default), 0 = force scalar, 1 = force AVX2 if hardware supports it.
+// Test-only override: -1 = auto (default), 0 = force scalar, 1 = force AVX2 if hardware supports
+// it.
 void set_avx2_override(int mode);
 
 #if defined(OXADEL_ENABLE_AVX2)
@@ -38,32 +39,33 @@ size_t gf_accumulate_parity_avx2(uint8_t* p0, uint8_t* p1, const uint8_t* src, s
 
 // Reversible YCoCg-R lifting (16 pixels/iter). Returns number of pixels processed.
 size_t rgb_to_ycocg_r_avx2(const uint8_t* rgb, size_t num_pixels, uint8_t channels,
-                           int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane, uint8_t* alpha_plane);
+                           int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane,
+                           uint8_t* alpha_plane);
 size_t ycocg_r_to_rgb_avx2(const int16_t* y_plane, const int16_t* co_plane, const int16_t* cg_plane,
-                           const uint8_t* alpha_plane, size_t num_pixels, uint8_t channels, uint8_t* rgb);
+                           const uint8_t* alpha_plane, size_t num_pixels, uint8_t channels,
+                           uint8_t* rgb);
 
 // Fused RGB -> YCbCr 4:2:0 f32 for one row pair (8 chroma cols = 16 pixels/iter).
 // Returns number of chroma columns processed.
-uint32_t rgb_to_ycbcr420_f32_rowpair_avx2(const uint8_t* src0, const uint8_t* src1,
-                                          bool has_y1, uint8_t channels, uint32_t full_cx,
-                                          float* yd0, float* yd1,
-                                          uint8_t* ad0, uint8_t* ad1,
-                                          float* cbd, float* crd);
+uint32_t rgb_to_ycbcr420_f32_rowpair_avx2(const uint8_t* src0, const uint8_t* src1, bool has_y1,
+                                          uint8_t channels, uint32_t full_cx, float* yd0,
+                                          float* yd1, uint8_t* ad0, uint8_t* ad1, float* cbd,
+                                          float* crd);
 
-// Fused YCbCr 4:2:0 9-3-3-1 upsample + BT.601 -> RGB/RGBA for one interior row (8 chroma pairs = 16 pixels/iter).
-// Returns number of chroma pairs processed.
+// Fused YCbCr 4:2:0 9-3-3-1 upsample + BT.601 -> RGB/RGBA for one interior row (8 chroma pairs = 16
+// pixels/iter). Returns number of chroma pairs processed.
 uint32_t ycbcr420_to_rgb_row_avx2(const uint8_t* y_row, const uint8_t* cb_nr, const uint8_t* cb_fr,
                                   const uint8_t* cr_nr, const uint8_t* cr_fr, const uint8_t* a_row,
                                   uint8_t channels, uint32_t simd_cx_end, uint8_t* row_dst);
 
-// Edge-Preserving Loop Filter (EPF) for 3-channel RGB span (16 pixels/iter, bit-identical to SSE2/NEON).
-// Returns next unprocessed x coordinate.
+// Edge-Preserving Loop Filter (EPF) for 3-channel RGB span (16 pixels/iter, bit-identical to
+// SSE2/NEON). Returns next unprocessed x coordinate.
 uint32_t epf_filter_span_rgb_avx2(uint8_t* dst_row, const uint8_t* up_row, const uint8_t* mid_row,
                                   const uint8_t* next_row, uint32_t x_start, uint32_t x_end,
                                   int32_t sigma, int32_t center_w);
 
-#endif // OXADEL_ENABLE_AVX2
+#endif  // OXADEL_ENABLE_AVX2
 
-} // namespace oxadel::simd
+}  // namespace oxadel::simd
 
-#endif // OXADEL_SIMD_AVX2_HPP
+#endif  // OXADEL_SIMD_AVX2_HPP

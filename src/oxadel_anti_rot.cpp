@@ -3,13 +3,14 @@
  */
 
 #include "oxadel_anti_rot.hpp"
-#include "oxadel_core.hpp"
-#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <mutex>
+
+#include "oxadel_core.hpp"
+#include "oxadel_simd_avx2.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -35,7 +36,7 @@ void init_gf() {
             x <<= 1;
             if (x & 0x100) x ^= 0x11D;
         }
-        gf_log[0] = 0; // undefined, safe sentinel
+        gf_log[0] = 0;  // undefined, safe sentinel
     });
 }
 
@@ -51,9 +52,7 @@ inline uint8_t gf_div(uint8_t a, uint8_t b) {
 }
 
 // Generator coefficients: alpha^j
-inline uint8_t get_coeff(uint32_t j) {
-    return gf_exp[j % 255];
-}
+inline uint8_t get_coeff(uint32_t j) { return gf_exp[j % 255]; }
 
 void gf_accumulate_parity(uint8_t* p0, uint8_t* p1, const uint8_t* src, size_t len, uint8_t coeff) {
     size_t b = 0;
@@ -82,9 +81,8 @@ void gf_accumulate_parity(uint8_t* p0, uint8_t* p1, const uint8_t* src, size_t l
         for (; b + 16 <= len; b += 16) {
             const uint8x16_t v = vld1q_u8(src + b);
             vst1q_u8(p0 + b, veorq_u8(vld1q_u8(p0 + b), v));
-            const uint8x16_t prod = veorq_u8(
-                vqtbl1q_u8(t_lo, vandq_u8(v, mask)),
-                vqtbl1q_u8(t_hi, vshrq_n_u8(v, 4)));
+            const uint8x16_t prod =
+                veorq_u8(vqtbl1q_u8(t_lo, vandq_u8(v, mask)), vqtbl1q_u8(t_hi, vshrq_n_u8(v, 4)));
             vst1q_u8(p1 + b, veorq_u8(vld1q_u8(p1 + b), prod));
         }
     }
@@ -95,21 +93,24 @@ void gf_accumulate_parity(uint8_t* p0, uint8_t* p1, const uint8_t* src, size_t l
     }
 }
 
-} // namespace
+}  // namespace
 
 std::vector<uint8_t> generate_parity_block(const std::vector<std::vector<uint8_t>>& payloads) {
     init_gf();
     const size_t total_tiles = payloads.size();
     if (total_tiles == 0) return {};
 
-    const uint32_t num_stripes = static_cast<uint32_t>((total_tiles + kStripeSize - 1) / kStripeSize);
+    const uint32_t num_stripes =
+        static_cast<uint32_t>((total_tiles + kStripeSize - 1) / kStripeSize);
 
     std::vector<uint8_t> out;
-    for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((num_stripes >> (b * 8)) & 0xFF));
+    for (int b = 0; b < 4; ++b)
+        out.push_back(static_cast<uint8_t>((num_stripes >> (b * 8)) & 0xFF));
 
     for (uint32_t s = 0; s < num_stripes; ++s) {
         const uint32_t start_idx = s * kStripeSize;
-        const uint32_t end_idx = static_cast<uint32_t>(std::min(static_cast<size_t>(start_idx + kStripeSize), total_tiles));
+        const uint32_t end_idx = static_cast<uint32_t>(
+            std::min(static_cast<size_t>(start_idx + kStripeSize), total_tiles));
         const uint32_t count = end_idx - start_idx;
 
         uint32_t max_len = 0;
@@ -118,11 +119,13 @@ std::vector<uint8_t> generate_parity_block(const std::vector<std::vector<uint8_t
         }
 
         for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((count >> (b * 8)) & 0xFF));
-        for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((max_len >> (b * 8)) & 0xFF));
+        for (int b = 0; b < 4; ++b)
+            out.push_back(static_cast<uint8_t>((max_len >> (b * 8)) & 0xFF));
 
         for (uint32_t i = start_idx; i < end_idx; ++i) {
             const uint32_t plen = static_cast<uint32_t>(payloads[i].size());
-            for (int b = 0; b < 4; ++b) out.push_back(static_cast<uint8_t>((plen >> (b * 8)) & 0xFF));
+            for (int b = 0; b < 4; ++b)
+                out.push_back(static_cast<uint8_t>((plen >> (b * 8)) & 0xFF));
         }
 
         std::vector<uint8_t> p0(max_len, 0);
@@ -142,9 +145,8 @@ std::vector<uint8_t> generate_parity_block(const std::vector<std::vector<uint8_t
 }
 
 bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
-                      const std::vector<uint32_t>& expected_crcs,
-                      const uint8_t* parity_data, size_t parity_size,
-                      bool& was_repaired) {
+                      const std::vector<uint32_t>& expected_crcs, const uint8_t* parity_data,
+                      size_t parity_size, bool& was_repaired) {
     init_gf();
     was_repaired = false;
     const size_t total_tiles = payloads.size();
@@ -163,20 +165,19 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
     }
 
     if (damaged_count == 0) {
-        return true; // All tiles intact
+        return true;  // All tiles intact
     }
 
     if (!parity_data || parity_size < 4) {
-        return false; // Damaged, but no parity data available
+        return false;  // Damaged, but no parity data available
     }
 
     const uint8_t* ptr = parity_data;
     const uint8_t* end = parity_data + parity_size;
 
-    const uint32_t num_stripes = static_cast<uint32_t>(ptr[0]) |
-                                 (static_cast<uint32_t>(ptr[1]) << 8) |
-                                 (static_cast<uint32_t>(ptr[2]) << 16) |
-                                 (static_cast<uint32_t>(ptr[3]) << 24);
+    const uint32_t num_stripes =
+        static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8) |
+        (static_cast<uint32_t>(ptr[2]) << 16) | (static_cast<uint32_t>(ptr[3]) << 24);
     ptr += 4;
 
     const uint64_t expected_stripes = (total_tiles + kStripeSize - 1) / kStripeSize;
@@ -184,15 +185,13 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
 
     for (uint32_t s = 0; s < num_stripes; ++s) {
         if (static_cast<size_t>(end - ptr) < 8) return false;
-        const uint32_t count = static_cast<uint32_t>(ptr[0]) |
-                               (static_cast<uint32_t>(ptr[1]) << 8) |
-                               (static_cast<uint32_t>(ptr[2]) << 16) |
-                               (static_cast<uint32_t>(ptr[3]) << 24);
+        const uint32_t count =
+            static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8) |
+            (static_cast<uint32_t>(ptr[2]) << 16) | (static_cast<uint32_t>(ptr[3]) << 24);
         ptr += 4;
-        const uint32_t max_len = static_cast<uint32_t>(ptr[0]) |
-                                 (static_cast<uint32_t>(ptr[1]) << 8) |
-                                 (static_cast<uint32_t>(ptr[2]) << 16) |
-                                 (static_cast<uint32_t>(ptr[3]) << 24);
+        const uint32_t max_len =
+            static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8) |
+            (static_cast<uint32_t>(ptr[2]) << 16) | (static_cast<uint32_t>(ptr[3]) << 24);
         ptr += 4;
 
         const uint64_t start_idx_64 = static_cast<uint64_t>(s) * kStripeSize;
@@ -205,8 +204,7 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
         if (static_cast<size_t>(end - ptr) < static_cast<size_t>(count) * 4) return false;
         std::vector<uint32_t> orig_lens(count);
         for (uint32_t j = 0; j < count; ++j) {
-            orig_lens[j] = static_cast<uint32_t>(ptr[0]) |
-                           (static_cast<uint32_t>(ptr[1]) << 8) |
+            orig_lens[j] = static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8) |
                            (static_cast<uint32_t>(ptr[2]) << 16) |
                            (static_cast<uint32_t>(ptr[3]) << 24);
             ptr += 4;
@@ -251,7 +249,8 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
                 reconstructed[b] = val;
             }
 
-            const uint32_t rep_crc = oxadel::core::crc32c(reconstructed.data(), reconstructed.size());
+            const uint32_t rep_crc =
+                oxadel::core::crc32c(reconstructed.data(), reconstructed.size());
             if (rep_crc != expected_crcs[full_idx]) {
                 return false;
             }
@@ -314,4 +313,4 @@ bool check_and_repair(std::vector<std::vector<uint8_t>>& payloads,
     return true;
 }
 
-} // namespace oxadel::anti_rot
+}  // namespace oxadel::anti_rot

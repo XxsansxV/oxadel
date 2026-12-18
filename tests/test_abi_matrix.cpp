@@ -1,4 +1,3 @@
-#include "oxadel.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -6,7 +5,10 @@
 #include <cstring>
 #include <vector>
 
-static void fill_synthetic_image(std::vector<uint8_t>& buf, uint32_t w, uint32_t h, uint8_t ch, uint8_t bps) {
+#include "oxadel.h"
+
+static void fill_synthetic_image(std::vector<uint8_t>& buf, uint32_t w, uint32_t h, uint8_t ch,
+                                 uint8_t bps) {
     buf.resize(static_cast<size_t>(w) * h * ch * bps);
     for (uint32_t y = 0; y < h; ++y) {
         for (uint32_t x = 0; x < w; ++x) {
@@ -34,22 +36,13 @@ static void fill_synthetic_image(std::vector<uint8_t>& buf, uint32_t w, uint32_t
 int main() {
     printf("Starting Oxadel ABI Matrix Test (ASan/UBSan)...\n");
 
-    const oxadel_color_space color_spaces[] = {
-        OXADEL_COLOR_AUTO,
-        OXADEL_COLOR_GRAY,
-        OXADEL_COLOR_RGB,
-        OXADEL_COLOR_YCOCG_R,
-        OXADEL_COLOR_YCBCR_444,
-        OXADEL_COLOR_YCBCR_420
-    };
+    const oxadel_color_space color_spaces[] = {OXADEL_COLOR_AUTO,      OXADEL_COLOR_GRAY,
+                                               OXADEL_COLOR_RGB,       OXADEL_COLOR_YCOCG_R,
+                                               OXADEL_COLOR_YCBCR_444, OXADEL_COLOR_YCBCR_420};
 
-    const oxadel_tile_codec tile_codecs[] = {
-        OXADEL_CODEC_AUTO,
-        OXADEL_CODEC_WAVELET,
-        OXADEL_CODEC_PALETTE,
-        OXADEL_CODEC_PREDICTIVE,
-        OXADEL_CODEC_RAW
-    };
+    const oxadel_tile_codec tile_codecs[] = {OXADEL_CODEC_AUTO, OXADEL_CODEC_WAVELET,
+                                             OXADEL_CODEC_PALETTE, OXADEL_CODEC_PREDICTIVE,
+                                             OXADEL_CODEC_RAW};
 
     const uint8_t lossless_opts[] = {0, 1};
     const uint8_t channels_opts[] = {1, 3, 4};
@@ -68,21 +61,28 @@ int main() {
                 for (auto ch : channels_opts) {
                     for (auto bps : bps_opts) {
                         for (auto th : threads_opts) {
-                            // Grayscale color space only valid for 1-channel, or AUTO/RGB/etc. for 3/4 ch
-                            if (ch == 1 && (cs == OXADEL_COLOR_YCOCG_R || cs == OXADEL_COLOR_YCBCR_444 || cs == OXADEL_COLOR_YCBCR_420)) {
+                            // Grayscale color space only valid for 1-channel, or AUTO/RGB/etc. for
+                            // 3/4 ch
+                            if (ch == 1 &&
+                                (cs == OXADEL_COLOR_YCOCG_R || cs == OXADEL_COLOR_YCBCR_444 ||
+                                 cs == OXADEL_COLOR_YCBCR_420)) {
                                 continue;
                             }
                             if (ch > 1 && cs == OXADEL_COLOR_GRAY) {
                                 continue;
                             }
                             if (bps == 2 && !ll) {
-                                continue; // 16-bit depth only supports lossless mode
+                                continue;  // 16-bit depth only supports lossless mode
                             }
-                            if (bps == 2 && (tc == OXADEL_CODEC_PALETTE || cs == OXADEL_COLOR_YCBCR_420 || tc == OXADEL_CODEC_WAVELET)) {
-                                continue; // Palette, YCbCr420, and Wavelet are 8-bit only
+                            if (bps == 2 &&
+                                (tc == OXADEL_CODEC_PALETTE || cs == OXADEL_COLOR_YCBCR_420 ||
+                                 tc == OXADEL_CODEC_WAVELET)) {
+                                continue;  // Palette, YCbCr420, and Wavelet are 8-bit only
                             }
-                            if (ll && (cs == OXADEL_COLOR_YCBCR_420 || cs == OXADEL_COLOR_YCBCR_444)) {
-                                continue; // YCbCr color transforms are lossy by definition; use YCoCg-R, RGB, or AUTO for lossless
+                            if (ll &&
+                                (cs == OXADEL_COLOR_YCBCR_420 || cs == OXADEL_COLOR_YCBCR_444)) {
+                                continue;  // YCbCr color transforms are lossy by definition; use
+                                           // YCoCg-R, RGB, or AUTO for lossless
                             }
 
                             tests_run++;
@@ -110,11 +110,13 @@ int main() {
 
                             uint8_t* encoded_data = nullptr;
                             size_t encoded_size = 0;
-                            oxadel_status enc_st = oxadel_encode(&view, &enc_opt, &encoded_data, &encoded_size);
+                            oxadel_status enc_st =
+                                oxadel_encode(&view, &enc_opt, &encoded_data, &encoded_size);
 
                             if (enc_st.code != OXADEL_STATUS_OK) {
                                 printf("FAILED Encode: cs=%d tc=%d ll=%d ch=%d bps=%d th=%d: %s\n",
-                                       (int)cs, (int)tc, (int)ll, (int)ch, (int)bps, (int)th, enc_st.message);
+                                       (int)cs, (int)tc, (int)ll, (int)ch, (int)bps, (int)th,
+                                       enc_st.message);
                                 return 1;
                             }
 
@@ -126,11 +128,13 @@ int main() {
                             dec_opt.threads = th;
 
                             oxadel_decoded_image dec_img{};
-                            oxadel_status dec_st = oxadel_decode(encoded_data, encoded_size, &dec_opt, &dec_img);
+                            oxadel_status dec_st =
+                                oxadel_decode(encoded_data, encoded_size, &dec_opt, &dec_img);
 
                             if (dec_st.code != OXADEL_STATUS_OK) {
                                 printf("FAILED Decode: cs=%d tc=%d ll=%d ch=%d bps=%d th=%d: %s\n",
-                                       (int)cs, (int)tc, (int)ll, (int)ch, (int)bps, (int)th, dec_st.message);
+                                       (int)cs, (int)tc, (int)ll, (int)ch, (int)bps, (int)th,
+                                       dec_st.message);
                                 oxadel_free_buffer(encoded_data);
                                 return 1;
                             }
@@ -143,9 +147,12 @@ int main() {
 
                             if (ll) {
                                 // Lossless roundtrip must match bit-for-bit
-                                if (std::memcmp(pixels.data(), dec_img.pixels, pixels.size()) != 0) {
-                                    printf("FAILED Lossless bit-exact match: cs=%d tc=%d ch=%d bps=%d\n",
-                                           (int)cs, (int)tc, (int)ch, (int)bps);
+                                if (std::memcmp(pixels.data(), dec_img.pixels, pixels.size()) !=
+                                    0) {
+                                    printf(
+                                        "FAILED Lossless bit-exact match: cs=%d tc=%d ch=%d "
+                                        "bps=%d\n",
+                                        (int)cs, (int)tc, (int)ch, (int)bps);
                                     oxadel_free_image(&dec_img);
                                     oxadel_free_buffer(encoded_data);
                                     return 1;
@@ -187,17 +194,20 @@ int main() {
         oxadel_decoded_image dec{};
         st = oxadel_decode(out, sz, &dopt, &dec);
         assert(st.code == OXADEL_STATUS_OK);
-        assert(dec.width == 64 && dec.height == 64 && dec.channels == ch && dec.bytes_per_sample == 2);
+        assert(dec.width == 64 && dec.height == 64 && dec.channels == ch &&
+               dec.bytes_per_sample == 2);
         double sse = 0.0;
         const size_t n_samples = static_cast<size_t>(64) * 64 * ch;
         for (size_t i = 0; i < n_samples; ++i) {
-            uint16_t a = static_cast<uint16_t>(px[i * 2]) | (static_cast<uint16_t>(px[i * 2 + 1]) << 8);
-            uint16_t b = static_cast<uint16_t>(dec.pixels[i * 2]) | (static_cast<uint16_t>(dec.pixels[i * 2 + 1]) << 8);
+            uint16_t a =
+                static_cast<uint16_t>(px[i * 2]) | (static_cast<uint16_t>(px[i * 2 + 1]) << 8);
+            uint16_t b = static_cast<uint16_t>(dec.pixels[i * 2]) |
+                         (static_cast<uint16_t>(dec.pixels[i * 2 + 1]) << 8);
             double d = static_cast<double>(a) - static_cast<double>(b);
             sse += d * d;
         }
         double rmse = std::sqrt(sse / static_cast<double>(n_samples));
-        assert(rmse < 600.0); // < 1% of 65535 full scale
+        assert(rmse < 600.0);  // < 1% of 65535 full scale
         oxadel_free_image(&dec);
         oxadel_free_buffer(out);
     }
@@ -291,6 +301,9 @@ int main() {
         oxadel_free_buffer(xyb_out);
     }
 
-    printf("SUCCESS! %zu / %zu ABI Matrix Combinations + HDR/ROI/XYB/Progress/Cancel PASSED cleanly.\n", tests_passed, tests_run);
+    printf(
+        "SUCCESS! %zu / %zu ABI Matrix Combinations + HDR/ROI/XYB/Progress/Cancel PASSED "
+        "cleanly.\n",
+        tests_passed, tests_run);
     return 0;
 }

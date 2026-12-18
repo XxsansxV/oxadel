@@ -1,4 +1,5 @@
 #include "oxadel_predictive.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -83,8 +84,10 @@ struct RangeDecoder {
 struct BitModel {
     uint16_t prob = 1024;
     void update(int bit) {
-        if (bit) prob -= prob >> 5;
-        else prob += (2048 - prob) >> 5;
+        if (bit)
+            prob -= prob >> 5;
+        else
+            prob += (2048 - prob) >> 5;
     }
 };
 
@@ -96,7 +99,8 @@ struct PredictiveRCModels {
     BitModel sign;
 };
 
-void encode_coef(RangeEncoder& re, PredictiveRCModels& m, int& prev_zero, int64_t c, unsigned band) {
+void encode_coef(RangeEncoder& re, PredictiveRCModels& m, int& prev_zero, int64_t c,
+                 unsigned band) {
     const int is_zero = (c == 0) ? 1 : 0;
     re.encode(is_zero, m.is_zero[band][prev_zero].prob);
     m.is_zero[band][prev_zero].update(is_zero);
@@ -168,23 +172,25 @@ inline uint32_t paeth(uint32_t a, uint32_t b, uint32_t c) {
 
 inline uint32_t get_sample(const uint8_t* base, uint32_t x, uint32_t y, size_t row_stride,
                            uint8_t c, uint8_t channels, uint8_t bps) {
-    const uint8_t* p = base + static_cast<size_t>(y) * row_stride + (static_cast<size_t>(x) * channels + c) * bps;
+    const uint8_t* p =
+        base + static_cast<size_t>(y) * row_stride + (static_cast<size_t>(x) * channels + c) * bps;
     if (bps == 1) return *p;
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8);
 }
 
-} // namespace
+}  // namespace
 
-bool encode_tile(const uint8_t* src, uint32_t w, uint32_t h, size_t row_stride,
-                 uint8_t channels, uint8_t bytes_per_sample,
-                 std::vector<uint8_t>& out_payload, size_t max_allowed_bytes) {
+bool encode_tile(const uint8_t* src, uint32_t w, uint32_t h, size_t row_stride, uint8_t channels,
+                 uint8_t bytes_per_sample, std::vector<uint8_t>& out_payload,
+                 size_t max_allowed_bytes) {
     out_payload.clear();
-    if (!src || w == 0 || h == 0 || channels == 0 || (bytes_per_sample != 1 && bytes_per_sample != 2)) {
+    if (!src || w == 0 || h == 0 || channels == 0 ||
+        (bytes_per_sample != 1 && bytes_per_sample != 2)) {
         return false;
     }
 
     const uint32_t mask = (bytes_per_sample == 1) ? 0xFFu : 0xFFFFu;
-    const uint32_t mod  = mask + 1u;
+    const uint32_t mod = mask + 1u;
     const int64_t modulus = static_cast<int64_t>(mask) + 1;
 
     RangeEncoder re;
@@ -197,10 +203,17 @@ bool encode_tile(const uint8_t* src, uint32_t w, uint32_t h, size_t row_stride,
             // Find lowest cost predictor among 0=None, 1=Left, 2=Up, 3=Paeth
             std::array<uint64_t, 4> costs = {0, 0, 0, 0};
             for (uint32_t x = 0; x < w; ++x) {
-                const uint32_t cur = get_sample(src, x, y, row_stride, c, channels, bytes_per_sample);
-                const uint32_t l  = (x > 0) ? get_sample(src, x - 1, y, row_stride, c, channels, bytes_per_sample) : 0;
-                const uint32_t u  = (y > 0) ? get_sample(src, x, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
-                const uint32_t ul = (x > 0 && y > 0) ? get_sample(src, x - 1, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
+                const uint32_t cur =
+                    get_sample(src, x, y, row_stride, c, channels, bytes_per_sample);
+                const uint32_t l =
+                    (x > 0) ? get_sample(src, x - 1, y, row_stride, c, channels, bytes_per_sample)
+                            : 0;
+                const uint32_t u =
+                    (y > 0) ? get_sample(src, x, y - 1, row_stride, c, channels, bytes_per_sample)
+                            : 0;
+                const uint32_t ul = (x > 0 && y > 0) ? get_sample(src, x - 1, y - 1, row_stride, c,
+                                                                  channels, bytes_per_sample)
+                                                     : 0;
                 const uint32_t ps[4] = {0, l, u, paeth(l, u, ul)};
 
                 for (int k = 0; k < 4; ++k) {
@@ -209,17 +222,25 @@ bool encode_tile(const uint8_t* src, uint32_t w, uint32_t h, size_t row_stride,
                 }
             }
 
-            const uint8_t kind = static_cast<uint8_t>(std::min_element(costs.begin(), costs.end()) - costs.begin());
+            const uint8_t kind =
+                static_cast<uint8_t>(std::min_element(costs.begin(), costs.end()) - costs.begin());
             re.encode(kind & 1, kind_bit[0].prob);
             kind_bit[0].update(kind & 1);
             re.encode((kind >> 1) & 1, kind_bit[1].prob);
             kind_bit[1].update((kind >> 1) & 1);
 
             for (uint32_t x = 0; x < w; ++x) {
-                const uint32_t cur = get_sample(src, x, y, row_stride, c, channels, bytes_per_sample);
-                const uint32_t l  = (x > 0) ? get_sample(src, x - 1, y, row_stride, c, channels, bytes_per_sample) : 0;
-                const uint32_t u  = (y > 0) ? get_sample(src, x, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
-                const uint32_t ul = (x > 0 && y > 0) ? get_sample(src, x - 1, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
+                const uint32_t cur =
+                    get_sample(src, x, y, row_stride, c, channels, bytes_per_sample);
+                const uint32_t l =
+                    (x > 0) ? get_sample(src, x - 1, y, row_stride, c, channels, bytes_per_sample)
+                            : 0;
+                const uint32_t u =
+                    (y > 0) ? get_sample(src, x, y - 1, row_stride, c, channels, bytes_per_sample)
+                            : 0;
+                const uint32_t ul = (x > 0 && y > 0) ? get_sample(src, x - 1, y - 1, row_stride, c,
+                                                                  channels, bytes_per_sample)
+                                                     : 0;
                 const uint32_t ps[4] = {0, l, u, paeth(l, u, ul)};
 
                 int64_t s = static_cast<int64_t>((cur - ps[kind]) & mask);
@@ -228,7 +249,7 @@ bool encode_tile(const uint8_t* src, uint32_t w, uint32_t h, size_t row_stride,
             }
 
             if (max_allowed_bytes > 0 && re.output.size() >= max_allowed_bytes) {
-                return false; // Exceeded budget early
+                return false;  // Exceeded budget early
             }
         }
     }
@@ -269,15 +290,23 @@ bool decode_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_t w, uin
 
                 for (uint32_t x = 0; x < w; ++x) {
                     const int64_t s = decode_coef(rd, models, prev_zero[kind], kind);
-                    const uint32_t l  = (x > 0) ? get_sample(dst, x - 1, y, row_stride, c, channels, bytes_per_sample) : 0;
-                    const uint32_t u  = (y > 0) ? get_sample(dst, x, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
-                    const uint32_t ul = (x > 0 && y > 0) ? get_sample(dst, x - 1, y - 1, row_stride, c, channels, bytes_per_sample) : 0;
+                    const uint32_t l = (x > 0) ? get_sample(dst, x - 1, y, row_stride, c, channels,
+                                                            bytes_per_sample)
+                                               : 0;
+                    const uint32_t u = (y > 0) ? get_sample(dst, x, y - 1, row_stride, c, channels,
+                                                            bytes_per_sample)
+                                               : 0;
+                    const uint32_t ul = (x > 0 && y > 0) ? get_sample(dst, x - 1, y - 1, row_stride,
+                                                                      c, channels, bytes_per_sample)
+                                                         : 0;
                     const uint32_t ps[4] = {0, l, u, paeth(l, u, ul)};
 
-                    const uint32_t r = (s < 0) ? static_cast<uint32_t>(s + modulus) : static_cast<uint32_t>(s);
+                    const uint32_t r =
+                        (s < 0) ? static_cast<uint32_t>(s + modulus) : static_cast<uint32_t>(s);
                     const uint32_t val = (ps[kind] + r) & mask;
 
-                    uint8_t* p = dst + static_cast<size_t>(y) * row_stride + (static_cast<size_t>(x) * channels + c) * bytes_per_sample;
+                    uint8_t* p = dst + static_cast<size_t>(y) * row_stride +
+                                 (static_cast<size_t>(x) * channels + c) * bytes_per_sample;
                     if (bytes_per_sample == 1) {
                         *p = static_cast<uint8_t>(val);
                     } else {
@@ -294,4 +323,4 @@ bool decode_tile(const uint8_t* data, size_t size, uint8_t* dst, uint32_t w, uin
     return true;
 }
 
-} // namespace oxadel::predictive
+}  // namespace oxadel::predictive

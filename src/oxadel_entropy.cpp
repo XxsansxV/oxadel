@@ -22,29 +22,12 @@ constexpr uint8_t kCodebookTag = static_cast<uint8_t>(kNumContexts);
 //   sym 0     -> 0 (0 extra bits)
 //   sym 1..8  -> exact magnitudes 1..8 (0 magnitude extra bits)
 //   sym 9..27 -> magnitude classes covering |v| up to 540,676
-constexpr uint32_t kSymBase[kAlphabetSize] = {
-    0,
-    1, 2, 3, 4, 5, 6, 7, 8,
-    9, 11,
-    13, 17,
-    21, 29,
-    37, 53,
-    69, 101,
-    133, 197,
-    261, 517, 1029, 2053, 4101, 8197, 16389
-};
+constexpr uint32_t kSymBase[kAlphabetSize] = {0,   1,   2,   3,    4,    5,    6,    7,    8,   9,
+                                              11,  13,  17,  21,   29,   37,   53,   69,   101, 133,
+                                              197, 261, 517, 1029, 2053, 4101, 8197, 16389};
 
-constexpr uint8_t kSymMagBits[kAlphabetSize] = {
-    0,
-    0, 0, 0, 0, 0, 0, 0, 0,
-    1, 1,
-    2, 2,
-    3, 3,
-    4, 4,
-    5, 5,
-    6, 6,
-    8, 9, 10, 11, 12, 13, 19
-};
+constexpr uint8_t kSymMagBits[kAlphabetSize] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1,  1,  2,  2,  3,
+                                                3, 4, 4, 5, 5, 6, 6, 8, 9, 10, 11, 12, 13, 19};
 
 struct RansSymbol {
     uint16_t start;
@@ -71,8 +54,8 @@ inline void encode_signed_value(int32_t val, uint8_t ctx, Token& tok) {
     }
 
     const uint8_t sign_bit = (val < 0) ? 1u : 0u;
-    const uint32_t av = (val < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(val))
-                                  : static_cast<uint32_t>(val);
+    const uint32_t av =
+        (val < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(val)) : static_cast<uint32_t>(val);
 
     uint8_t sym = kAlphabetSize - 1;
     if (av <= 8) {
@@ -127,8 +110,8 @@ inline void encode_magnitude_only(uint32_t av, uint8_t ctx, Token& tok) {
     tok.extra_bits_count = mb;
 }
 
-inline int predict_detail_sign_from_vals(int32_t vl, int32_t vu,
-                                         uint8_t channel_index, uint8_t level, uint8_t orientation,
+inline int predict_detail_sign_from_vals(int32_t vl, int32_t vu, uint8_t channel_index,
+                                         uint8_t level, uint8_t orientation,
                                          int8_t& out_pred_sign) {
     const int8_t sl = (vl > 0) ? 1 : ((vl < 0) ? -1 : 0);
     const int8_t su = (vu > 0) ? 1 : ((vu < 0) ? -1 : 0);
@@ -144,24 +127,53 @@ inline int predict_detail_sign_from_vals(int32_t vl, int32_t vu,
     if (orientation == 1) {
         const int8_t hp = static_cast<int8_t>(-sl);
         const int8_t lp = su;
-        if (hp != 0 && lp == hp) { out_pred_sign = hp; return base + 0; }
-        if (hp != 0 && lp == 0)  { out_pred_sign = hp; return base + 1; }
-        if (hp == 0 && lp != 0)  { out_pred_sign = lp; return base + 2; }
-        out_pred_sign = hp; return base + 3;
+        if (hp != 0 && lp == hp) {
+            out_pred_sign = hp;
+            return base + 0;
+        }
+        if (hp != 0 && lp == 0) {
+            out_pred_sign = hp;
+            return base + 1;
+        }
+        if (hp == 0 && lp != 0) {
+            out_pred_sign = lp;
+            return base + 2;
+        }
+        out_pred_sign = hp;
+        return base + 3;
     }
     if (orientation == 2) {
         const int8_t hp = static_cast<int8_t>(-su);
         const int8_t lp = sl;
-        if (hp != 0 && lp == hp) { out_pred_sign = hp; return base + 0; }
-        if (hp != 0 && lp == 0)  { out_pred_sign = hp; return base + 1; }
-        if (hp == 0 && lp != 0)  { out_pred_sign = lp; return base + 2; }
-        out_pred_sign = hp; return base + 3;
+        if (hp != 0 && lp == hp) {
+            out_pred_sign = hp;
+            return base + 0;
+        }
+        if (hp != 0 && lp == 0) {
+            out_pred_sign = hp;
+            return base + 1;
+        }
+        if (hp == 0 && lp != 0) {
+            out_pred_sign = lp;
+            return base + 2;
+        }
+        out_pred_sign = hp;
+        return base + 3;
     }
     const int8_t hp1 = static_cast<int8_t>(-sl);
     const int8_t hp2 = static_cast<int8_t>(-su);
-    if (hp1 != 0 && hp2 == hp1) { out_pred_sign = hp1; return base + 0; }
-    if (hp1 != 0 && hp2 == 0)   { out_pred_sign = hp1; return base + 1; }
-    if (hp1 == 0 && hp2 != 0)   { out_pred_sign = hp2; return base + 1; }
+    if (hp1 != 0 && hp2 == hp1) {
+        out_pred_sign = hp1;
+        return base + 0;
+    }
+    if (hp1 != 0 && hp2 == 0) {
+        out_pred_sign = hp1;
+        return base + 1;
+    }
+    if (hp1 == 0 && hp2 != 0) {
+        out_pred_sign = hp2;
+        return base + 1;
+    }
     out_pred_sign = 1;
     return -1;
 }
@@ -175,8 +187,7 @@ inline int32_t decode_signed_value(uint8_t sym, uint32_t extra) {
 }
 
 inline const oxadel::wavelet::SubbandRect* find_parent_band(
-    const std::vector<oxadel::wavelet::SubbandRect>& bands,
-    const oxadel::wavelet::SubbandRect& b) {
+    const std::vector<oxadel::wavelet::SubbandRect>& bands, const oxadel::wavelet::SubbandRect& b) {
     if (b.orientation == 0) return nullptr;
     for (const auto& cand : bands) {
         if (cand.orientation == b.orientation && cand.level == b.level + 1) {
@@ -186,8 +197,8 @@ inline const oxadel::wavelet::SubbandRect* find_parent_band(
     return nullptr;
 }
 
-inline void scan_block_coords(uint8_t orientation, uint32_t bw, uint32_t bh,
-                              uint32_t idx, uint32_t& lx, uint32_t& ly) {
+inline void scan_block_coords(uint8_t orientation, uint32_t bw, uint32_t bh, uint32_t idx,
+                              uint32_t& lx, uint32_t& ly) {
     if (orientation == 1) {
         // HL (vertical edges): column-major scan aligns consecutive symbols along edges
         lx = idx / bh;
@@ -201,25 +212,26 @@ inline void scan_block_coords(uint8_t orientation, uint32_t bw, uint32_t bh,
 
 inline uint8_t block_sig_context(uint8_t channel_index, uint8_t level, uint8_t orientation,
                                  uint8_t left_nz, uint8_t up_nz, uint8_t par_nz) {
-    const uint8_t state = static_cast<uint8_t>(par_nz * 3u + left_nz + up_nz); // 0..5
+    const uint8_t state = static_cast<uint8_t>(par_nz * 3u + left_nz + up_nz);  // 0..5
     if (channel_index == 0 && level >= 2) {
-        return static_cast<uint8_t>(1 + state);   // 1..6: Luma L2..L5
+        return static_cast<uint8_t>(1 + state);  // 1..6: Luma L2..L5
     }
     if (channel_index == 0 && orientation != 3) {
-        return static_cast<uint8_t>(7 + state);   // 7..12: Luma L1 HL/LH
+        return static_cast<uint8_t>(7 + state);  // 7..12: Luma L1 HL/LH
     }
-    return static_cast<uint8_t>(13 + state);      // 13..18: Luma L1 HH & Chroma
+    return static_cast<uint8_t>(13 + state);  // 13..18: Luma L1 HH & Chroma
 }
 
 inline uint8_t eob_context(uint8_t channel_index, uint8_t level, uint32_t idx) {
     const uint8_t late = (idx >= 8u) ? 1u : 0u;
     if (channel_index == 0 && level >= 2) {
-        return static_cast<uint8_t>(19 + late);   // 19..20
+        return static_cast<uint8_t>(19 + late);  // 19..20
     }
-    return static_cast<uint8_t>(21 + late);       // 21..22
+    return static_cast<uint8_t>(21 + late);  // 21..22
 }
 
-inline uint8_t detail_coef_context(uint8_t channel_index, uint8_t level, uint8_t orientation, uint32_t act) {
+inline uint8_t detail_coef_context(uint8_t channel_index, uint8_t level, uint8_t orientation,
+                                   uint32_t act) {
     if (channel_index > 0) {
         // Chroma / Alpha detail: contexts 44..47
         const uint8_t bucket = (act == 0) ? 0 : (act == 1 ? 1 : (act <= 4 ? 2 : 3));
@@ -232,7 +244,8 @@ inline uint8_t detail_coef_context(uint8_t channel_index, uint8_t level, uint8_t
     }
     if (level >= 2) {
         // Luma L2..L5 HL/LH: 6 fine activity buckets (29..34)
-        const uint8_t bucket = (act == 0) ? 0 : (act == 1 ? 1 : (act == 2 ? 2 : (act <= 5 ? 3 : (act <= 11 ? 4 : 5))));
+        const uint8_t bucket =
+            (act == 0) ? 0 : (act == 1 ? 1 : (act == 2 ? 2 : (act <= 5 ? 3 : (act <= 11 ? 4 : 5))));
         return static_cast<uint8_t>(29 + bucket);
     }
     // Luma L1 HL/LH: 5 activity buckets (35..39)
@@ -243,33 +256,35 @@ inline uint8_t detail_coef_context(uint8_t channel_index, uint8_t level, uint8_t
 inline uint32_t compute_causal_activity_and_nbs(const int32_t* coefs,
                                                 const oxadel::wavelet::SubbandRect& b,
                                                 const oxadel::wavelet::SubbandRect* parent,
-                                                uint32_t x, uint32_t y,
-                                                uint32_t lx, uint32_t ly, uint32_t bw, uint32_t bh,
-                                                int32_t& out_vl, int32_t& out_vu) {
+                                                uint32_t x, uint32_t y, uint32_t lx, uint32_t ly,
+                                                uint32_t bw, uint32_t bh, int32_t& out_vl,
+                                                int32_t& out_vu) {
     const size_t stride = b.total_stride;
     const size_t row_off = static_cast<size_t>(b.y + y) * stride + b.x;
     out_vl = (x > 0) ? coefs[row_off + (x - 1)] : 0;
     out_vu = (y > 0) ? coefs[row_off - stride + x] : 0;
     const uint32_t a = static_cast<uint32_t>(std::abs(out_vl));
     const uint32_t u = static_cast<uint32_t>(std::abs(out_vu));
-    const uint32_t ul = (x > 0 && y > 0) ? static_cast<uint32_t>(std::abs(coefs[row_off - stride + (x - 1)])) : 0u;
+    const uint32_t ul =
+        (x > 0 && y > 0) ? static_cast<uint32_t>(std::abs(coefs[row_off - stride + (x - 1)])) : 0u;
 
     uint32_t p = 0;
     if (parent && parent->w > 0 && parent->h > 0) {
         const uint32_t px = std::min(x >> 1, parent->w - 1);
         const uint32_t py = std::min(y >> 1, parent->h - 1);
-        p = static_cast<uint32_t>(std::abs(coefs[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)]));
+        p = static_cast<uint32_t>(std::abs(
+            coefs[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)]));
     }
 
     if (b.orientation == 1) {
         const uint32_t dl = (x > 0 && ly + 1 < bh)
-            ? static_cast<uint32_t>(std::abs(coefs[row_off + stride + (x - 1)]))
-            : 0u;
+                                ? static_cast<uint32_t>(std::abs(coefs[row_off + stride + (x - 1)]))
+                                : 0u;
         return ((a + u) << 1) + ((ul + dl + p) >> 1);
     }
     const uint32_t ur = (y > 0 && x + 1 < b.w && (ly == 0 || lx + 1 < bw))
-        ? static_cast<uint32_t>(std::abs(coefs[row_off - stride + (x + 1)]))
-        : 0u;
+                            ? static_cast<uint32_t>(std::abs(coefs[row_off - stride + (x + 1)]))
+                            : 0u;
     if (b.orientation == 2) {
         return ((a + u) << 1) + ((ul + ur + p) >> 1);
     }
@@ -277,15 +292,16 @@ inline uint32_t compute_causal_activity_and_nbs(const int32_t* coefs,
 }
 
 inline bool parent_block_is_nonzero(const int32_t* coefs,
-                                    const oxadel::wavelet::SubbandRect* parent,
-                                    uint32_t bx, uint32_t by, uint32_t bw, uint32_t bh) {
+                                    const oxadel::wavelet::SubbandRect* parent, uint32_t bx,
+                                    uint32_t by, uint32_t bw, uint32_t bh) {
     if (!parent || parent->w == 0 || parent->h == 0) return false;
     const uint32_t px0 = std::min((bx * 4) >> 1, parent->w - 1);
     const uint32_t py0 = std::min((by * 4) >> 1, parent->h - 1);
     const uint32_t px1 = std::min(((bx * 4 + bw - 1) >> 1), parent->w - 1);
     const uint32_t py1 = std::min(((by * 4 + bh - 1) >> 1), parent->h - 1);
     for (uint32_t py = py0; py <= py1; ++py) {
-        const int32_t* prow = coefs + static_cast<size_t>(parent->y + py) * parent->total_stride + parent->x;
+        const int32_t* prow =
+            coefs + static_cast<size_t>(parent->y + py) * parent->total_stride + parent->x;
         for (uint32_t px = px0; px <= px1; ++px) {
             if (prow[px] != 0) return true;
         }
@@ -293,8 +309,7 @@ inline bool parent_block_is_nonzero(const int32_t* coefs,
     return false;
 }
 
-void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
-                           RansSymbol* symbols) {
+void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size, RansSymbol* symbols) {
     std::memset(symbols, 0, sizeof(RansSymbol) * alphabet_size);
     uint64_t total = 0;
     uint32_t non_zero = 0;
@@ -308,7 +323,9 @@ void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
     uint32_t current_sum = 0;
     for (uint32_t i = 0; i < alphabet_size; ++i) {
         if (counts[i] == 0) continue;
-        uint32_t f = static_cast<uint32_t>((static_cast<uint64_t>(counts[i]) * (SCALE - non_zero)) / total) + 1;
+        uint32_t f =
+            static_cast<uint32_t>((static_cast<uint64_t>(counts[i]) * (SCALE - non_zero)) / total) +
+            1;
         scaled[i] = f;
         current_sum += f;
     }
@@ -316,7 +333,10 @@ void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
     while (current_sum < SCALE) {
         uint32_t best_i = 0, best_c = 0;
         for (uint32_t i = 0; i < alphabet_size; ++i) {
-            if (counts[i] > best_c) { best_c = counts[i]; best_i = i; }
+            if (counts[i] > best_c) {
+                best_c = counts[i];
+                best_i = i;
+            }
         }
         scaled[best_i]++;
         current_sum++;
@@ -324,7 +344,10 @@ void normalize_frequencies(const uint32_t* counts, uint32_t alphabet_size,
     while (current_sum > SCALE) {
         uint32_t best_i = 0, best_f = 0;
         for (uint32_t i = 0; i < alphabet_size; ++i) {
-            if (scaled[i] > 1 && scaled[i] > best_f) { best_f = scaled[i]; best_i = i; }
+            if (scaled[i] > 1 && scaled[i] > best_f) {
+                best_f = scaled[i];
+                best_i = i;
+            }
         }
         scaled[best_i]--;
         current_sum--;
@@ -360,7 +383,8 @@ bool read_freq_varint(const uint8_t*& p, const uint8_t* end, uint16_t& out_freq)
     return true;
 }
 
-void serialize_tables(const RansSymbol symbols[kNumContexts][kAlphabetSize], std::vector<uint8_t>& out) {
+void serialize_tables(const RansSymbol symbols[kNumContexts][kAlphabetSize],
+                      std::vector<uint8_t>& out) {
     out.push_back(kCodebookTag);
     for (int c = 0; c < kNumContexts; ++c) {
         uint8_t n_active = 0;
@@ -379,8 +403,7 @@ void serialize_tables(const RansSymbol symbols[kNumContexts][kAlphabetSize], std
 
 bool deserialize_tables(const uint8_t*& p, const uint8_t* end,
                         RansSymbol symbols[kNumContexts][kAlphabetSize],
-                        uint8_t lut[kNumContexts][SCALE],
-                        bool ctx_valid[kNumContexts]) {
+                        uint8_t lut[kNumContexts][SCALE], bool ctx_valid[kNumContexts]) {
     if (p >= end || *p++ != kCodebookTag) return false;
     for (int c = 0; c < kNumContexts; ++c) {
         if (p >= end) return false;
@@ -415,12 +438,11 @@ bool deserialize_tables(const uint8_t*& p, const uint8_t* end,
     return true;
 }
 
-} // namespace
+}  // namespace
 
 void tokenize_channel_subbands(const int32_t* coefs,
                                const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                               uint8_t channel_index,
-                               std::vector<Token>& out_tokens,
+                               uint8_t channel_index, std::vector<Token>& out_tokens,
                                uint32_t counts[kNumContexts][kAlphabetSize],
                                uint64_t& out_extra_bits) {
     size_t est_px = 0;
@@ -443,19 +465,27 @@ void tokenize_channel_subbands(const int32_t* coefs,
             std::vector<uint32_t> abs_res(static_cast<size_t>(b.w) * b.h, 0);
             for (uint32_t y = 0; y < b.h; ++y) {
                 const int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                const int32_t* up_row = (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x) : nullptr;
+                const int32_t* up_row =
+                    (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x)
+                            : nullptr;
                 for (uint32_t x = 0; x < b.w; ++x) {
                     int32_t pred = 0;
-                    if (x > 0 && y > 0) pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
-                    else if (x > 0) pred = row[x - 1];
-                    else if (y > 0) pred = up_row[x];
+                    if (x > 0 && y > 0)
+                        pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
+                    else if (x > 0)
+                        pred = row[x - 1];
+                    else if (y > 0)
+                        pred = up_row[x];
 
                     const int32_t res = row[x] - pred;
-                    const uint32_t lr = (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
-                    const uint32_t ur = (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
+                    const uint32_t lr =
+                        (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
+                    const uint32_t ur =
+                        (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
                     const uint8_t ctx = (lr + ur > 2) ? 28 : 27;
 
-                    abs_res[static_cast<size_t>(y) * b.w + x] = static_cast<uint32_t>(std::abs(res));
+                    abs_res[static_cast<size_t>(y) * b.w + x] =
+                        static_cast<uint32_t>(std::abs(res));
                     Token tok;
                     encode_signed_value(res, ctx, tok);
                     emit(tok);
@@ -496,14 +526,17 @@ void tokenize_channel_subbands(const int32_t* coefs,
                 for (uint32_t idx = 0; idx < blk_pixels; ++idx) {
                     uint32_t lx = 0, ly = 0;
                     scan_block_coords(b.orientation, bw, bh, idx, lx, ly);
-                    if (coefs[static_cast<size_t>(b.y + y0 + ly) * b.total_stride + (b.x + x0 + lx)] != 0) {
+                    if (coefs[static_cast<size_t>(b.y + y0 + ly) * b.total_stride +
+                              (b.x + x0 + lx)] != 0) {
                         last_nz = static_cast<int>(idx);
                     }
                 }
 
-                const uint8_t left_nz = (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
-                const uint8_t up_nz   = (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
-                const uint8_t par_nz  = parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
+                const uint8_t left_nz =
+                    (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
+                const uint8_t up_nz = (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
+                const uint8_t par_nz =
+                    parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
                 const uint8_t sig_ctx = block_sig_context(channel_index, b.level, b.orientation,
                                                           left_nz, up_nz, par_nz);
 
@@ -520,19 +553,24 @@ void tokenize_channel_subbands(const int32_t* coefs,
                     scan_block_coords(b.orientation, bw, bh, idx, lx, ly);
                     const uint32_t x = x0 + lx;
                     const uint32_t y = y0 + ly;
-                    const int32_t v = coefs[static_cast<size_t>(b.y + y) * b.total_stride + (b.x + x)];
+                    const int32_t v =
+                        coefs[static_cast<size_t>(b.y + y) * b.total_stride + (b.x + x)];
                     int32_t vl = 0, vu = 0;
-                    const uint32_t act = compute_causal_activity_and_nbs(coefs, b, parent, x, y, lx, ly, bw, bh, vl, vu);
-                    const uint8_t ctx = detail_coef_context(channel_index, b.level, b.orientation, act);
+                    const uint32_t act = compute_causal_activity_and_nbs(coefs, b, parent, x, y, lx,
+                                                                         ly, bw, bh, vl, vu);
+                    const uint8_t ctx =
+                        detail_coef_context(channel_index, b.level, b.orientation, act);
                     if (v == 0) {
                         emit({0, ctx, 0, 0});
                     } else {
                         int8_t pred_sign = 1;
-                        const int sign_ctx = predict_detail_sign_from_vals(vl, vu, channel_index, b.level, b.orientation, pred_sign);
+                        const int sign_ctx = predict_detail_sign_from_vals(
+                            vl, vu, channel_index, b.level, b.orientation, pred_sign);
                         Token tok;
                         if (sign_ctx >= 0) {
-                            const uint32_t av = (v < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(v))
-                                                        : static_cast<uint32_t>(v);
+                            const uint32_t av =
+                                (v < 0) ? static_cast<uint32_t>(-static_cast<int64_t>(v))
+                                        : static_cast<uint32_t>(v);
                             encode_magnitude_only(av, ctx, tok);
                             emit(tok);
                             const int8_t actual_sign = (v < 0) ? -1 : 1;
@@ -544,7 +582,8 @@ void tokenize_channel_subbands(const int32_t* coefs,
                         }
                         if (idx + 1 < blk_pixels) {
                             const uint8_t eob_ctx = eob_context(channel_index, b.level, idx);
-                            emit({(idx == static_cast<uint32_t>(last_nz)) ? uint8_t{1} : uint8_t{0}, eob_ctx, 0, 0});
+                            emit({(idx == static_cast<uint32_t>(last_nz)) ? uint8_t{1} : uint8_t{0},
+                                  eob_ctx, 0, 0});
                         }
                     }
                 }
@@ -568,13 +607,13 @@ double estimate_entropy_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]
             }
         }
     }
-    return bits * 0.125 + 12.0; // +12B tile stream framing overhead
+    return bits * 0.125 + 12.0;  // +12B tile stream framing overhead
 }
 
 double estimate_codebook_bytes(const uint32_t counts[kNumContexts][kAlphabetSize]) {
-    size_t bytes = 1; // kCodebookTag
+    size_t bytes = 1;  // kCodebookTag
     for (int c = 0; c < kNumContexts; ++c) {
-        bytes += 1; // n_active
+        bytes += 1;  // n_active
         uint32_t tot = 0;
         for (int s = 0; s < kAlphabetSize; ++s) tot += counts[c][s];
         if (tot == 0) continue;
@@ -635,21 +674,21 @@ bool compile_decoded_codebook(const uint8_t* data, size_t size, DecodedCodebook&
     return true;
 }
 
-std::vector<uint8_t> encode_tokens(
-    const std::vector<Token>& all_tokens,
-    const uint32_t local_counts[kNumContexts][kAlphabetSize],
-    uint8_t num_channels,
-    const std::vector<uint8_t>* shared_codebook,
-    const EncodedCodebook* precompiled) {
-
+std::vector<uint8_t> encode_tokens(const std::vector<Token>& all_tokens,
+                                   const uint32_t local_counts[kNumContexts][kAlphabetSize],
+                                   uint8_t num_channels,
+                                   const std::vector<uint8_t>* shared_codebook,
+                                   const EncodedCodebook* precompiled) {
     EncodedCodebook local_ec{};
     const EncodedCodebook* ec = precompiled;
     std::vector<uint8_t> local_cb;
-    const bool use_shared = (precompiled != nullptr) || (shared_codebook != nullptr && !shared_codebook->empty());
+    const bool use_shared =
+        (precompiled != nullptr) || (shared_codebook != nullptr && !shared_codebook->empty());
 
     if (!ec) {
         if (use_shared) {
-            if (!compile_encoded_codebook(shared_codebook->data(), shared_codebook->size(), local_ec)) {
+            if (!compile_encoded_codebook(shared_codebook->data(), shared_codebook->size(),
+                                          local_ec)) {
                 throw std::runtime_error("invalid shared codebook passed to encode_tokens");
             }
         } else {
@@ -699,8 +738,8 @@ std::vector<uint8_t> encode_tokens(
             throw std::runtime_error("token out of range");
         }
         const uint32_t start = ec->start[tok.context][tok.symbol];
-        const uint32_t freq  = ec->freq[tok.context][tok.symbol];
-        const uint64_t rcp   = ec->rcp[tok.context][tok.symbol];
+        const uint32_t freq = ec->freq[tok.context][tok.symbol];
+        const uint64_t rcp = ec->rcp[tok.context][tok.symbol];
         if (freq == 0) {
             throw std::runtime_error("rANS symbol missing from codebook");
         }
@@ -750,26 +789,24 @@ std::vector<uint8_t> encode_wavelet_planes(
     const std::vector<const int32_t*>& channels_coefs,
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
     const std::vector<uint8_t>* shared_codebook) {
-
     std::vector<Token> all_tokens;
     uint32_t counts[kNumContexts][kAlphabetSize] = {{0}};
     uint64_t extra_bits = 0;
 
     for (size_t c = 0; c < channels_coefs.size(); ++c) {
-        tokenize_channel_subbands(channels_coefs[c], bands_per_channel[c],
-                                  static_cast<uint8_t>(c), all_tokens, counts, extra_bits);
+        tokenize_channel_subbands(channels_coefs[c], bands_per_channel[c], static_cast<uint8_t>(c),
+                                  all_tokens, counts, extra_bits);
     }
 
-    return encode_tokens(all_tokens, counts, static_cast<uint8_t>(channels_coefs.size()), shared_codebook, nullptr);
+    return encode_tokens(all_tokens, counts, static_cast<uint8_t>(channels_coefs.size()),
+                         shared_codebook, nullptr);
 }
 
 bool decode_wavelet_planes(
     const uint8_t* compressed_data, size_t compressed_size,
     const std::vector<std::vector<oxadel::wavelet::SubbandRect>>& bands_per_channel,
-    std::vector<int32_t*>& out_channels_coefs,
-    const std::vector<uint8_t>* shared_codebook,
+    std::vector<int32_t*>& out_channels_coefs, const std::vector<uint8_t>* shared_codebook,
     const DecodedCodebook* precompiled) {
-
     if (!compressed_data || compressed_size < 10) return false;
 
     const uint8_t* ptr = compressed_data;
@@ -788,7 +825,8 @@ bool decode_wavelet_planes(
         if (precompiled) {
             dc = precompiled;
         } else {
-            if (!shared_codebook || !compile_decoded_codebook(shared_codebook->data(), shared_codebook->size(), local_dc)) {
+            if (!shared_codebook || !compile_decoded_codebook(shared_codebook->data(),
+                                                              shared_codebook->size(), local_dc)) {
                 return false;
             }
             dc = &local_dc;
@@ -810,8 +848,7 @@ bool decode_wavelet_planes(
     }
 
     if (static_cast<size_t>(end - ptr) < 4) return false;
-    const uint32_t extra_sz = static_cast<uint32_t>(ptr[0]) |
-                              (static_cast<uint32_t>(ptr[1]) << 8) |
+    const uint32_t extra_sz = static_cast<uint32_t>(ptr[0]) | (static_cast<uint32_t>(ptr[1]) << 8) |
                               (static_cast<uint32_t>(ptr[2]) << 16) |
                               (static_cast<uint32_t>(ptr[3]) << 24);
     ptr += 4;
@@ -821,10 +858,8 @@ bool decode_wavelet_planes(
     ptr += extra_sz;
 
     if (static_cast<size_t>(end - ptr) < 4) return false;
-    uint32_t r = (static_cast<uint32_t>(ptr[0]) << 24) |
-                 (static_cast<uint32_t>(ptr[1]) << 16) |
-                 (static_cast<uint32_t>(ptr[2]) << 8) |
-                 static_cast<uint32_t>(ptr[3]);
+    uint32_t r = (static_cast<uint32_t>(ptr[0]) << 24) | (static_cast<uint32_t>(ptr[1]) << 16) |
+                 (static_cast<uint32_t>(ptr[2]) << 8) | static_cast<uint32_t>(ptr[3]);
     ptr += 4;
 
     // 64-bit extra-bits reader
@@ -870,36 +905,46 @@ bool decode_wavelet_planes(
 
             // Zero subband rectangle first so skipped blocks / EOB tails are clean zeros
             for (uint32_t y = 0; y < b.h; ++y) {
-                std::memset(coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x,
-                            0, static_cast<size_t>(b.w) * sizeof(int32_t));
+                std::memset(coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x, 0,
+                            static_cast<size_t>(b.w) * sizeof(int32_t));
             }
 
             if (b.orientation == 0) {
                 std::vector<uint32_t> abs_res(static_cast<size_t>(b.w) * b.h, 0);
                 for (uint32_t y = 0; y < b.h; ++y) {
                     int32_t* row = coefs + static_cast<size_t>(b.y + y) * b.total_stride + b.x;
-                    const int32_t* up_row = (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x) : nullptr;
+                    const int32_t* up_row =
+                        (y > 0) ? (coefs + static_cast<size_t>(b.y + y - 1) * b.total_stride + b.x)
+                                : nullptr;
                     for (uint32_t x = 0; x < b.w; ++x) {
-                        const uint32_t lr = (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
-                        const uint32_t ur = (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
+                        const uint32_t lr =
+                            (x > 0) ? abs_res[static_cast<size_t>(y) * b.w + (x - 1)] : 0u;
+                        const uint32_t ur =
+                            (y > 0) ? abs_res[static_cast<size_t>(y - 1) * b.w + x] : 0u;
                         const uint8_t ctx = (lr + ur > 2) ? 28 : 27;
 
                         uint8_t sym = 0;
                         if (!decode_sym(ctx, sym) || sym >= kAlphabetSize) return false;
                         int32_t res = 0;
                         if (sym > 0) {
-                            const uint32_t extra = read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
+                            const uint32_t extra =
+                                read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
                             res = decode_signed_value(sym, extra);
                         }
 
                         int32_t pred = 0;
-                        if (x > 0 && y > 0) pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
-                        else if (x > 0) pred = row[x - 1];
-                        else if (y > 0) pred = up_row[x];
+                        if (x > 0 && y > 0)
+                            pred = paeth_pred(row[x - 1], up_row[x], up_row[x - 1]);
+                        else if (x > 0)
+                            pred = row[x - 1];
+                        else if (y > 0)
+                            pred = up_row[x];
 
                         const int64_t val = static_cast<int64_t>(pred) + res;
-                        row[x] = static_cast<int32_t>(std::clamp<int64_t>(val, -2000000LL, 2000000LL));
-                        abs_res[static_cast<size_t>(y) * b.w + x] = static_cast<uint32_t>(std::abs(res));
+                        row[x] =
+                            static_cast<int32_t>(std::clamp<int64_t>(val, -2000000LL, 2000000LL));
+                        abs_res[static_cast<size_t>(y) * b.w + x] =
+                            static_cast<uint32_t>(std::abs(res));
                     }
                 }
                 continue;
@@ -923,11 +968,14 @@ bool decode_wavelet_planes(
                     const uint32_t bw = std::min<uint32_t>(4, b.w - x0);
                     const uint32_t blk_pixels = bw * bh;
 
-                    const uint8_t left_nz = (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
-                    const uint8_t up_nz   = (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
-                    const uint8_t par_nz  = parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
-                    const uint8_t sig_ctx = block_sig_context(c, b.level, b.orientation,
-                                                              left_nz, up_nz, par_nz);
+                    const uint8_t left_nz =
+                        (bx > 0) ? blk_nz[static_cast<size_t>(by) * nbx + (bx - 1)] : 0;
+                    const uint8_t up_nz =
+                        (by > 0) ? blk_nz[static_cast<size_t>(by - 1) * nbx + bx] : 0;
+                    const uint8_t par_nz =
+                        parent_block_is_nonzero(coefs, parent, bx, by, bw, bh) ? 1 : 0;
+                    const uint8_t sig_ctx =
+                        block_sig_context(c, b.level, b.orientation, left_nz, up_nz, par_nz);
 
                     uint8_t sig = 0;
                     if (!decode_sym(sig_ctx, sig)) return false;
@@ -942,24 +990,29 @@ bool decode_wavelet_planes(
                         const uint32_t x = x0 + lx;
                         const uint32_t y = y0 + ly;
                         int32_t vl = 0, vu = 0;
-                        const uint32_t act = compute_causal_activity_and_nbs(coefs, b, parent, x, y, lx, ly, bw, bh, vl, vu);
+                        const uint32_t act = compute_causal_activity_and_nbs(
+                            coefs, b, parent, x, y, lx, ly, bw, bh, vl, vu);
                         const uint8_t ctx = detail_coef_context(c, b.level, b.orientation, act);
 
                         uint8_t sym = 0;
                         if (!decode_sym(ctx, sym) || sym >= kAlphabetSize) return false;
                         if (sym > 0) {
                             int8_t pred_sign = 1;
-                            const int sign_ctx = predict_detail_sign_from_vals(vl, vu, c, b.level, b.orientation, pred_sign);
+                            const int sign_ctx = predict_detail_sign_from_vals(
+                                vl, vu, c, b.level, b.orientation, pred_sign);
                             int32_t val = 0;
                             if (sign_ctx >= 0) {
                                 const uint32_t rem = read_extra_bits(kSymMagBits[sym]);
                                 uint8_t flip = 0;
-                                if (!decode_sym(static_cast<uint8_t>(sign_ctx), flip) || flip > 1) return false;
+                                if (!decode_sym(static_cast<uint8_t>(sign_ctx), flip) || flip > 1)
+                                    return false;
                                 const int32_t mag = static_cast<int32_t>(kSymBase[sym] + rem);
-                                const int8_t actual_sign = (flip == 0) ? pred_sign : static_cast<int8_t>(-pred_sign);
+                                const int8_t actual_sign =
+                                    (flip == 0) ? pred_sign : static_cast<int8_t>(-pred_sign);
                                 val = (actual_sign < 0) ? -mag : mag;
                             } else {
-                                const uint32_t extra = read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
+                                const uint32_t extra =
+                                    read_extra_bits(static_cast<uint8_t>(kSymMagBits[sym] + 1));
                                 val = decode_signed_value(sym, extra);
                             }
                             coefs[static_cast<size_t>(b.y + y) * b.total_stride + (b.x + x)] = val;
@@ -980,4 +1033,4 @@ bool decode_wavelet_planes(
     return true;
 }
 
-} // namespace oxadel::entropy
+}  // namespace oxadel::entropy

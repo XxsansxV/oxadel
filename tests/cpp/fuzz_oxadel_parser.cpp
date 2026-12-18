@@ -15,8 +15,6 @@
  *    payload mutations so deep decoder logic is exercised.
  */
 
-#include "oxadel.h"
-
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,13 +22,14 @@
 #include <random>
 #include <vector>
 
-#define CHECK(cond)                                                              \
-    do {                                                                         \
-        if (!(cond)) {                                                           \
-            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__,        \
-                         __LINE__, #cond);                                       \
-            std::exit(1);                                                        \
-        }                                                                        \
+#include "oxadel.h"
+
+#define CHECK(cond)                                                                         \
+    do {                                                                                    \
+        if (!(cond)) {                                                                      \
+            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            std::exit(1);                                                                   \
+        }                                                                                   \
     } while (0)
 
 namespace {
@@ -47,10 +46,8 @@ uint32_t crc32c_local(const uint8_t* data, size_t size) {
 }
 
 inline uint32_t rd32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) |
-           (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) |
-           (static_cast<uint32_t>(p[3]) << 24);
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
 inline uint64_t rd64(const uint8_t* p) {
@@ -75,11 +72,8 @@ void resign_header_crc(std::vector<uint8_t>& buf) {
     }
 }
 
-bool get_table_and_payload_offsets(const std::vector<uint8_t>& buf,
-                                   uint32_t& leaf_count,
-                                   size_t& shared_start,
-                                   uint32_t& shared_len,
-                                   size_t& table_start,
+bool get_table_and_payload_offsets(const std::vector<uint8_t>& buf, uint32_t& leaf_count,
+                                   size_t& shared_start, uint32_t& shared_len, size_t& table_start,
                                    size_t& payload_start) {
     if (buf.size() < 64) return false;
     leaf_count = rd32(buf.data() + 21);
@@ -96,7 +90,8 @@ bool get_table_and_payload_offsets(const std::vector<uint8_t>& buf,
 void resign_leaf_crcs(std::vector<uint8_t>& buf) {
     uint32_t leaf_count = 0, shared_len = 0;
     size_t shared_start = 0, table_start = 0, payload_start = 0;
-    if (!get_table_and_payload_offsets(buf, leaf_count, shared_start, shared_len, table_start, payload_start)) {
+    if (!get_table_and_payload_offsets(buf, leaf_count, shared_start, shared_len, table_start,
+                                       payload_start)) {
         return;
     }
     for (uint32_t i = 0; i < leaf_count; ++i) {
@@ -109,11 +104,9 @@ void resign_leaf_crcs(std::vector<uint8_t>& buf) {
     }
 }
 
-std::vector<uint8_t> encode_sample(uint32_t w, uint32_t h, uint8_t ch,
-                                   uint8_t quality, uint8_t lossless,
-                                   uint8_t codec, uint8_t color_space,
-                                   uint16_t max_tile, uint16_t min_tile,
-                                   uint8_t anti_rot) {
+std::vector<uint8_t> encode_sample(uint32_t w, uint32_t h, uint8_t ch, uint8_t quality,
+                                   uint8_t lossless, uint8_t codec, uint8_t color_space,
+                                   uint16_t max_tile, uint16_t min_tile, uint8_t anti_rot) {
     std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * ch);
     for (uint32_t y = 0; y < h; ++y) {
         for (uint32_t x = 0; x < w; ++x) {
@@ -174,7 +167,8 @@ void try_decode_both_thread_modes(const std::vector<uint8_t>& data) {
 void test_targeted_regressions() {
     // 1. Grayscale & Gray+Alpha adaptive quadtree (previously OOB-read channels 1 & 2)
     for (uint8_t ch : {uint8_t(1), uint8_t(2)}) {
-        auto blob = encode_sample(128, 128, ch, 60, 0, OXADEL_CODEC_AUTO, OXADEL_COLOR_AUTO, 64, 32, 0);
+        auto blob =
+            encode_sample(128, 128, ch, 60, 0, OXADEL_CODEC_AUTO, OXADEL_COLOR_AUTO, 64, 32, 0);
         oxadel_decoded_image img{};
         oxadel_status st = oxadel_decode(blob.data(), blob.size(), nullptr, &img);
         CHECK(st.code == OXADEL_STATUS_OK);
@@ -184,7 +178,8 @@ void test_targeted_regressions() {
 
     // 2. Odd dimensions (257x257) with max_tile=256 and low quality (deblock boundary check)
     {
-        auto blob = encode_sample(257, 257, 3, 50, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420, 256, 256, 0);
+        auto blob = encode_sample(257, 257, 3, 50, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420,
+                                  256, 256, 0);
         oxadel_decode_options opt{};
         oxadel_decode_options_init(&opt);
         opt.deblock = 1;
@@ -203,7 +198,7 @@ void test_targeted_regressions() {
         view.height = 4;
         view.channels = 3;
         view.bytes_per_sample = 1;
-        view.row_stride = 4; // Too small (needs 12)
+        view.row_stride = 4;  // Too small (needs 12)
         uint8_t* out = nullptr;
         size_t sz = 0;
         oxadel_status st = oxadel_encode(&view, nullptr, &out, &sz);
@@ -225,9 +220,11 @@ void test_targeted_regressions() {
         CHECK(st.code == OXADEL_STATUS_INVALID_ARGUMENT);
     }
 
-    // 4. Multi-threaded decode of corrupted wavelet payload with re-signed CRC (previously aborted!)
+    // 4. Multi-threaded decode of corrupted wavelet payload with re-signed CRC (previously
+    // aborted!)
     {
-        auto blob = encode_sample(128, 128, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420, 64, 64, 0);
+        auto blob = encode_sample(128, 128, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420,
+                                  64, 64, 0);
         uint32_t lc = 0, sl = 0;
         size_t ss = 0, ts = 0, ps = 0;
         CHECK(get_table_and_payload_offsets(blob, lc, ss, sl, ts, ps));
@@ -239,7 +236,7 @@ void test_targeted_regressions() {
             bad_stream[ps + 1] = 0xFF;
             bad_stream[ps + 2] = 0xFF;
             bad_stream[ps + 3] = 0xFF;
-            bad_stream[ps + 4] = 0x7F; // Huge tokens_per_channel
+            bad_stream[ps + 4] = 0x7F;  // Huge tokens_per_channel
             resign_leaf_crcs(bad_stream);
             for (uint32_t th : {1u, 4u}) {
                 oxadel_decode_options opt{};
@@ -254,8 +251,8 @@ void test_targeted_regressions() {
 
         // 4b. Out-of-bounds leaf geometry
         auto bad_geom = blob;
-        wr32(bad_geom.data() + ts + 0, 120); // x=120
-        wr32(bad_geom.data() + ts + 8, 64);  // w=64 -> x+w=184 > 128
+        wr32(bad_geom.data() + ts + 0, 120);  // x=120
+        wr32(bad_geom.data() + ts + 8, 64);   // w=64 -> x+w=184 > 128
         {
             oxadel_decoded_image img{};
             oxadel_status st = oxadel_decode(bad_geom.data(), bad_geom.size(), nullptr, &img);
@@ -266,7 +263,7 @@ void test_targeted_regressions() {
         // 4c. Truncated shared codebook
         auto bad_cb = blob;
         if (sl > 8) {
-            bad_cb[ss + 1] = 0xFF; // Claim 255+ active symbols in context 0
+            bad_cb[ss + 1] = 0xFF;  // Claim 255+ active symbols in context 0
             bad_cb[ss + 2] = 0x00;
             oxadel_decode_options opt{};
             oxadel_decode_options_init(&opt);
@@ -294,7 +291,7 @@ void test_targeted_regressions() {
         uint32_t lc = 0, sl = 0;
         size_t ss = 0, ts = 0, ps = 0;
         CHECK(get_table_and_payload_offsets(blob, lc, ss, sl, ts, ps));
-        wr32(blob.data() + ts + 28, 10); // Claim packed_size=10 instead of 64*64*3
+        wr32(blob.data() + ts + 28, 10);  // Claim packed_size=10 instead of 64*64*3
         resign_leaf_crcs(blob);
         oxadel_decoded_image img{};
         oxadel_status st = oxadel_decode(blob.data(), blob.size(), nullptr, &img);
@@ -304,7 +301,8 @@ void test_targeted_regressions() {
 
     // 6. Corrupt Anti-Rot parity stripe header (overflowing orig_len / stripe count)
     {
-        auto blob = encode_sample(128, 128, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420, 64, 64, 1);
+        auto blob = encode_sample(128, 128, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420,
+                                  64, 64, 1);
         uint32_t lc = 0, sl = 0;
         size_t ss = 0, ts = 0, ps = 0;
         CHECK(get_table_and_payload_offsets(blob, lc, ss, sl, ts, ps));
@@ -313,7 +311,7 @@ void test_targeted_regressions() {
         const uint32_t cb_len = rd32(blob.data() + ss);
         const size_t parity_off = ss + 4 + cb_len;
         if (parity_off + 12 <= ts) {
-            wr32(blob.data() + parity_off + 4, 99); // count = 99 > kStripeSize
+            wr32(blob.data() + parity_off + 4, 99);  // count = 99 > kStripeSize
         }
         oxadel_decoded_image img{};
         oxadel_status st = oxadel_decode(blob.data(), blob.size(), nullptr, &img);
@@ -322,15 +320,18 @@ void test_targeted_regressions() {
     }
 }
 
-} // namespace
+}  // namespace
 
 int main() {
     test_targeted_regressions();
 
     std::vector<std::vector<uint8_t>> seeds;
-    seeds.push_back(encode_sample(96, 64, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420, 64, 64, 0));
-    seeds.push_back(encode_sample(96, 64, 4, 85, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCOCG_R, 64, 64, 1));
-    seeds.push_back(encode_sample(64, 64, 3, 80, 1, OXADEL_CODEC_PREDICTIVE, OXADEL_COLOR_RGB, 64, 64, 0));
+    seeds.push_back(
+        encode_sample(96, 64, 3, 75, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCBCR_420, 64, 64, 0));
+    seeds.push_back(
+        encode_sample(96, 64, 4, 85, 0, OXADEL_CODEC_WAVELET, OXADEL_COLOR_YCOCG_R, 64, 64, 1));
+    seeds.push_back(
+        encode_sample(64, 64, 3, 80, 1, OXADEL_CODEC_PREDICTIVE, OXADEL_COLOR_RGB, 64, 64, 0));
     seeds.push_back(encode_sample(64, 64, 3, 80, 1, OXADEL_CODEC_RAW, OXADEL_COLOR_RGB, 64, 64, 0));
 
     // Palette seed (4 colors)

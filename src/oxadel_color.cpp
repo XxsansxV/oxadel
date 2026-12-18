@@ -3,11 +3,12 @@
  */
 
 #include "oxadel_color.hpp"
-#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+
+#include "oxadel_simd_avx2.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -20,19 +21,20 @@ namespace oxadel::color {
 // 1. Reversible YCoCg-R Lifting
 // ============================================================================
 
-void rgb_to_ycocg_r(const uint8_t* rgb, size_t num_pixels, uint8_t channels,
-                    int16_t* y_plane, int16_t* co_plane, int16_t* cg_plane, uint8_t* alpha_plane) {
+void rgb_to_ycocg_r(const uint8_t* rgb, size_t num_pixels, uint8_t channels, int16_t* y_plane,
+                    int16_t* co_plane, int16_t* cg_plane, uint8_t* alpha_plane) {
     if (!rgb || !y_plane || !co_plane || !cg_plane) return;
 
     size_t i = 0;
 #if defined(OXADEL_ENABLE_AVX2)
     if ((channels == 3 || channels == 4) && num_pixels >= 16 && oxadel::simd::has_avx2()) {
-        i = oxadel::simd::rgb_to_ycocg_r_avx2(rgb, num_pixels, channels, y_plane, co_plane, cg_plane, alpha_plane);
+        i = oxadel::simd::rgb_to_ycocg_r_avx2(rgb, num_pixels, channels, y_plane, co_plane,
+                                              cg_plane, alpha_plane);
     }
 #elif defined(OXADEL_NEON)
     if (channels == 3 || channels == 4) {
-        auto lift8 = [](uint8x8_t r8, uint8x8_t g8, uint8x8_t b8,
-                        int16_t* yd, int16_t* cod, int16_t* cgd) {
+        auto lift8 = [](uint8x8_t r8, uint8x8_t g8, uint8x8_t b8, int16_t* yd, int16_t* cod,
+                        int16_t* cgd) {
             const int16x8_t r = vreinterpretq_s16_u16(vmovl_u8(r8));
             const int16x8_t g = vreinterpretq_s16_u16(vmovl_u8(g8));
             const int16x8_t b = vreinterpretq_s16_u16(vmovl_u8(b8));
@@ -81,7 +83,7 @@ void rgb_to_ycocg_r(const uint8_t* rgb, size_t num_pixels, uint8_t channels,
         const int16_t cg = g - tmp;
         const int16_t y = tmp + (cg >> 1);
 
-        y_plane[i]  = y;
+        y_plane[i] = y;
         co_plane[i] = co;
         cg_plane[i] = cg;
 
@@ -97,13 +99,15 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
 
     size_t i = 0;
 #if defined(OXADEL_ENABLE_AVX2)
-    if ((channels == 3 || (channels == 4 && alpha_plane != nullptr)) && num_pixels >= 16 && oxadel::simd::has_avx2()) {
-        i = oxadel::simd::ycocg_r_to_rgb_avx2(y_plane, co_plane, cg_plane, alpha_plane, num_pixels, channels, rgb);
+    if ((channels == 3 || (channels == 4 && alpha_plane != nullptr)) && num_pixels >= 16 &&
+        oxadel::simd::has_avx2()) {
+        i = oxadel::simd::ycocg_r_to_rgb_avx2(y_plane, co_plane, cg_plane, alpha_plane, num_pixels,
+                                              channels, rgb);
     }
 #elif defined(OXADEL_NEON)
     if (channels == 3 || (channels == 4 && alpha_plane != nullptr)) {
-        auto inv8 = [](const int16_t* ys, const int16_t* cos, const int16_t* cgs,
-                       uint8x8_t& r8, uint8x8_t& g8, uint8x8_t& b8) {
+        auto inv8 = [](const int16_t* ys, const int16_t* cos, const int16_t* cgs, uint8x8_t& r8,
+                       uint8x8_t& g8, uint8x8_t& b8) {
             const int16x8_t y = vld1q_s16(ys);
             const int16x8_t co = vld1q_s16(cos);
             const int16x8_t cg = vld1q_s16(cgs);
@@ -143,7 +147,7 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
 #endif
 
     for (; i < num_pixels; ++i) {
-        const int16_t y  = y_plane[i];
+        const int16_t y = y_plane[i];
         const int16_t co = co_plane[i];
         const int16_t cg = cg_plane[i];
 
@@ -153,12 +157,12 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
         // B   = tmp - (Co >> 1)
         // R   = B + Co
         const int16_t tmp = y - (cg >> 1);
-        const int16_t g   = cg + tmp;
-        const int16_t b   = tmp - (co >> 1);
-        const int16_t r   = b + co;
+        const int16_t g = cg + tmp;
+        const int16_t b = tmp - (co >> 1);
+        const int16_t r = b + co;
 
         const size_t dst_idx = i * channels;
-        rgb[dst_idx]     = static_cast<uint8_t>(std::clamp<int16_t>(r, 0, 255));
+        rgb[dst_idx] = static_cast<uint8_t>(std::clamp<int16_t>(r, 0, 255));
         rgb[dst_idx + 1] = static_cast<uint8_t>(std::clamp<int16_t>(g, 0, 255));
         rgb[dst_idx + 2] = static_cast<uint8_t>(std::clamp<int16_t>(b, 0, 255));
 
@@ -174,20 +178,20 @@ void ycocg_r_to_rgb(const int16_t* y_plane, const int16_t* co_plane, const int16
 
 namespace {
 
-inline void rgb_pixel_to_ycbcr(uint8_t r, uint8_t g, uint8_t b,
-                               uint8_t& y, uint8_t& cb, uint8_t& cr) {
+inline void rgb_pixel_to_ycbcr(uint8_t r, uint8_t g, uint8_t b, uint8_t& y, uint8_t& cb,
+                               uint8_t& cr) {
     // ITU-R BT.601 integer fixed-point approximation (Q16)
-    const int32_t iy  =  (19595 * r + 38470 * g +  7471 * b + 32768) >> 16;
+    const int32_t iy = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
     const int32_t icb = ((-11059 * r - 21709 * g + 32768 * b + 32768) >> 16) + 128;
-    const int32_t icr = (( 32768 * r - 27439 * g -  5329 * b + 32768) >> 16) + 128;
+    const int32_t icr = ((32768 * r - 27439 * g - 5329 * b + 32768) >> 16) + 128;
 
-    y  = static_cast<uint8_t>(std::clamp<int32_t>(iy, 0, 255));
+    y = static_cast<uint8_t>(std::clamp<int32_t>(iy, 0, 255));
     cb = static_cast<uint8_t>(std::clamp<int32_t>(icb, 0, 255));
     cr = static_cast<uint8_t>(std::clamp<int32_t>(icr, 0, 255));
 }
 
-inline void ycbcr_pixel_to_rgb(uint8_t y, uint8_t cb, uint8_t cr,
-                               uint8_t& r, uint8_t& g, uint8_t& b) {
+inline void ycbcr_pixel_to_rgb(uint8_t y, uint8_t cb, uint8_t cr, uint8_t& r, uint8_t& g,
+                               uint8_t& b) {
     const int32_t c = static_cast<int32_t>(y);
     const int32_t d = static_cast<int32_t>(cb) - 128;
     const int32_t e = static_cast<int32_t>(cr) - 128;
@@ -201,10 +205,11 @@ inline void ycbcr_pixel_to_rgb(uint8_t y, uint8_t cb, uint8_t cr,
     b = static_cast<uint8_t>(std::clamp<int32_t>(ib, 0, 255));
 }
 
-} // namespace
+}  // namespace
 
-void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
-                     uint8_t* y_plane, uint8_t* cb_sub, uint8_t* cr_sub, uint8_t* alpha_plane) {
+void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride,
+                     uint8_t channels, uint8_t* y_plane, uint8_t* cb_sub, uint8_t* cr_sub,
+                     uint8_t* alpha_plane) {
     if (!rgb || !y_plane || !cb_sub || !cr_sub || width == 0 || height == 0) return;
 
     const uint32_t cw = (width + 1) / 2;
@@ -220,7 +225,8 @@ void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t
         for (uint32_t c = 0; c < width; ++c) {
             const size_t px_idx = static_cast<size_t>(c) * channels;
             uint8_t y, cb, cr;
-            rgb_pixel_to_ycbcr(row_src[px_idx], row_src[px_idx + 1], row_src[px_idx + 2], y, cb, cr);
+            rgb_pixel_to_ycbcr(row_src[px_idx], row_src[px_idx + 1], row_src[px_idx + 2], y, cb,
+                               cr);
 
             y_plane[row_dst + c] = y;
             cb_full[row_dst + c] = cb;
@@ -257,8 +263,9 @@ void rgb_to_ycbcr420(const uint8_t* rgb, uint32_t width, uint32_t height, size_t
     }
 }
 
-void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
-                         float* y_plane, float* cb_sub, float* cr_sub, uint8_t* alpha_plane) {
+void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride,
+                         uint8_t channels, float* y_plane, float* cb_sub, float* cr_sub,
+                         uint8_t* alpha_plane) {
     if (!rgb || !y_plane || !cb_sub || !cr_sub || width == 0 || height == 0) return;
 
     const uint32_t cw = (width + 1) / 2;
@@ -274,8 +281,12 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
         const uint8_t* src1 = rgb + static_cast<size_t>(y1) * row_stride;
         float* yd0 = y_plane + static_cast<size_t>(y0) * width;
         float* yd1 = y_plane + static_cast<size_t>(y1) * width;
-        uint8_t* ad0 = (alpha_plane && channels == 4) ? (alpha_plane + static_cast<size_t>(y0) * width) : nullptr;
-        uint8_t* ad1 = (alpha_plane && channels == 4) ? (alpha_plane + static_cast<size_t>(y1) * width) : nullptr;
+        uint8_t* ad0 = (alpha_plane && channels == 4)
+                           ? (alpha_plane + static_cast<size_t>(y0) * width)
+                           : nullptr;
+        uint8_t* ad1 = (alpha_plane && channels == 4)
+                           ? (alpha_plane + static_cast<size_t>(y1) * width)
+                           : nullptr;
         float* cbd = cb_sub + static_cast<size_t>(cy) * cw;
         float* crd = cr_sub + static_cast<size_t>(cy) * cw;
 
@@ -322,14 +333,15 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
                 emit4(vget_high_u16(r_hi), vget_high_u16(g_hi), vget_high_u16(b_hi), dst + 12);
             };
 
-            auto emit_c4 = [&](uint16x4_t rs, uint16x4_t gs, uint16x4_t bs, float* cb_out, float* cr_out) {
+            auto emit_c4 = [&](uint16x4_t rs, uint16x4_t gs, uint16x4_t bs, float* cb_out,
+                               float* cr_out) {
                 const float32x4_t rf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(rs)));
                 const float32x4_t gf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(gs)));
                 const float32x4_t bf = vmulq_f32(v_qtr, vcvtq_f32_u32(vmovl_u16(bs)));
-                const float32x4_t cbv = vaddq_f32(vaddq_f32(vmulq_f32(v_cbr, rf), vmulq_f32(v_cbg, gf)),
-                                                  vmulq_f32(v_cbb, bf));
-                const float32x4_t crv = vaddq_f32(vaddq_f32(vmulq_f32(v_crr, rf), vmulq_f32(v_crg, gf)),
-                                                  vmulq_f32(v_crb, bf));
+                const float32x4_t cbv = vaddq_f32(
+                    vaddq_f32(vmulq_f32(v_cbr, rf), vmulq_f32(v_cbg, gf)), vmulq_f32(v_cbb, bf));
+                const float32x4_t crv = vaddq_f32(
+                    vaddq_f32(vmulq_f32(v_crr, rf), vmulq_f32(v_crg, gf)), vmulq_f32(v_crb, bf));
                 vst1q_f32(cb_out, cbv);
                 vst1q_f32(cr_out, crv);
             };
@@ -341,13 +353,21 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
                 if (channels == 3) {
                     const uint8x16x3_t px0 = vld3q_u8(src0 + p0);
                     const uint8x16x3_t px1 = vld3q_u8(src1 + p0);
-                    r0 = px0.val[0]; g0 = px0.val[1]; b0 = px0.val[2];
-                    r1 = px1.val[0]; g1 = px1.val[1]; b1 = px1.val[2];
+                    r0 = px0.val[0];
+                    g0 = px0.val[1];
+                    b0 = px0.val[2];
+                    r1 = px1.val[0];
+                    g1 = px1.val[1];
+                    b1 = px1.val[2];
                 } else {
                     const uint8x16x4_t px0 = vld4q_u8(src0 + p0);
                     const uint8x16x4_t px1 = vld4q_u8(src1 + p0);
-                    r0 = px0.val[0]; g0 = px0.val[1]; b0 = px0.val[2];
-                    r1 = px1.val[0]; g1 = px1.val[1]; b1 = px1.val[2];
+                    r0 = px0.val[0];
+                    g0 = px0.val[1];
+                    b0 = px0.val[2];
+                    r1 = px1.val[0];
+                    g1 = px1.val[1];
+                    b1 = px1.val[2];
                     if (ad0) {
                         vst1q_u8(ad0 + x0, px0.val[3]);
                         if (has_y1) vst1q_u8(ad1 + x0, px1.val[3]);
@@ -359,8 +379,10 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
                 const uint16x8_t rsum = vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1));
                 const uint16x8_t gsum = vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1));
                 const uint16x8_t bsum = vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1));
-                emit_c4(vget_low_u16(rsum), vget_low_u16(gsum), vget_low_u16(bsum), cbd + cx, crd + cx);
-                emit_c4(vget_high_u16(rsum), vget_high_u16(gsum), vget_high_u16(bsum), cbd + cx + 4, crd + cx + 4);
+                emit_c4(vget_low_u16(rsum), vget_low_u16(gsum), vget_low_u16(bsum), cbd + cx,
+                        crd + cx);
+                emit_c4(vget_high_u16(rsum), vget_high_u16(gsum), vget_high_u16(bsum), cbd + cx + 4,
+                        crd + cx + 4);
             }
         }
 #endif
@@ -374,10 +396,10 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
             const float r10 = src1[p0], g10 = src1[p0 + 1], b10 = src1[p0 + 2];
             const float r11 = src1[p1], g11 = src1[p1 + 1], b11 = src1[p1 + 2];
 
-            yd0[x0]     = 0.299000f * r00 + 0.587000f * g00 + 0.114000f * b00 - 128.0f;
+            yd0[x0] = 0.299000f * r00 + 0.587000f * g00 + 0.114000f * b00 - 128.0f;
             yd0[x0 + 1] = 0.299000f * r01 + 0.587000f * g01 + 0.114000f * b01 - 128.0f;
             if (has_y1) {
-                yd1[x0]     = 0.299000f * r10 + 0.587000f * g10 + 0.114000f * b10 - 128.0f;
+                yd1[x0] = 0.299000f * r10 + 0.587000f * g10 + 0.114000f * b10 - 128.0f;
                 yd1[x0 + 1] = 0.299000f * r11 + 0.587000f * g11 + 0.114000f * b11 - 128.0f;
             }
             if (ad0) {
@@ -393,7 +415,7 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
             const float g_avg = 0.25f * (g00 + g01 + g10 + g11);
             const float b_avg = 0.25f * (b00 + b01 + b10 + b11);
             cbd[cx] = -0.168736f * r_avg - 0.331264f * g_avg + 0.500000f * b_avg;
-            crd[cx] =  0.500000f * r_avg - 0.418688f * g_avg - 0.081312f * b_avg;
+            crd[cx] = 0.500000f * r_avg - 0.418688f * g_avg - 0.081312f * b_avg;
         }
 
         if (full_cx < cw) {
@@ -413,7 +435,7 @@ void rgb_to_ycbcr420_f32(const uint8_t* rgb, uint32_t width, uint32_t height, si
             const float g_avg = 0.5f * (g00 + g10);
             const float b_avg = 0.5f * (b00 + b10);
             cbd[full_cx] = -0.168736f * r_avg - 0.331264f * g_avg + 0.500000f * b_avg;
-            crd[full_cx] =  0.500000f * r_avg - 0.418688f * g_avg - 0.081312f * b_avg;
+            crd[full_cx] = 0.500000f * r_avg - 0.418688f * g_avg - 0.081312f * b_avg;
         }
     }
 }
@@ -430,12 +452,13 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
     for (uint32_t r = 0; r < height; ++r) {
         uint8_t* row_dst = rgb + static_cast<size_t>(r) * row_stride;
         const uint8_t* y_row = y_plane + static_cast<size_t>(r) * width;
-        const uint8_t* a_row = (alpha_plane && channels == 4) ? (alpha_plane + static_cast<size_t>(r) * width) : nullptr;
+        const uint8_t* a_row = (alpha_plane && channels == 4)
+                                   ? (alpha_plane + static_cast<size_t>(r) * width)
+                                   : nullptr;
 
         const uint32_t cy_near = r >> 1;
-        const uint32_t cy_far = (r & 1u)
-            ? std::min(cy_near + 1, ch - 1)
-            : (cy_near > 0 ? cy_near - 1 : 0);
+        const uint32_t cy_far =
+            (r & 1u) ? std::min(cy_near + 1, ch - 1) : (cy_near > 0 ? cy_near - 1 : 0);
 
         const uint8_t* cb_nr = cb_sub + static_cast<size_t>(cy_near) * cw;
         const uint8_t* cb_fr = cb_sub + static_cast<size_t>(cy_far) * cw;
@@ -455,11 +478,12 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
         const uint32_t max_cx = (width >= 3) ? ((width - 1) / 2) : 0;
         uint32_t cx = 0;
 #if defined(OXADEL_ENABLE_AVX2)
-        if ((channels == 3 || (channels == 4 && a_row != nullptr)) && cw > 1 && oxadel::simd::has_avx2()) {
+        if ((channels == 3 || (channels == 4 && a_row != nullptr)) && cw > 1 &&
+            oxadel::simd::has_avx2()) {
             const uint32_t avx_cx_end = std::min(max_cx, cw - 1);
             if (avx_cx_end >= 8) {
-                cx = oxadel::simd::ycbcr420_to_rgb_row_avx2(
-                    y_row, cb_nr, cb_fr, cr_nr, cr_fr, a_row, channels, avx_cx_end, row_dst);
+                cx = oxadel::simd::ycbcr420_to_rgb_row_avx2(y_row, cb_nr, cb_fr, cr_nr, cr_fr,
+                                                            a_row, channels, avx_cx_end, row_dst);
             }
         }
 #elif defined(OXADEL_NEON)
@@ -481,26 +505,29 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
                 const uint16x8_t fr1 = vmovl_u8(vld1_u8(fr + 1));
                 const uint16x8_t v0 = vmlaq_u16(fr0, nr0, v_three);
                 const uint16x8_t v1 = vmlaq_u16(fr1, nr1, v_three);
-                const uint8x8_t odd  = vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v1, v0, v_three), v_eight), 4));
-                const uint8x8_t even = vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v0, v1, v_three), v_eight), 4));
+                const uint8x8_t odd =
+                    vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v1, v0, v_three), v_eight), 4));
+                const uint8x8_t even =
+                    vmovn_u16(vshrq_n_u16(vaddq_u16(vmlaq_u16(v0, v1, v_three), v_eight), 4));
                 const uint8x8x2_t zipped = vzip_u8(odd, even);
                 return vcombine_u8(zipped.val[0], zipped.val[1]);
             };
 
-            auto convert8 = [&](uint8x8_t y8, uint8x8_t cb8, uint8x8_t cr8,
-                                uint8x8_t& r8, uint8x8_t& g8, uint8x8_t& b8) {
-                const uint16x8_t y16  = vmovl_u8(y8);
+            auto convert8 = [&](uint8x8_t y8, uint8x8_t cb8, uint8x8_t cr8, uint8x8_t& r8,
+                                uint8x8_t& g8, uint8x8_t& b8) {
+                const uint16x8_t y16 = vmovl_u8(y8);
                 const uint16x8_t cb16 = vmovl_u8(cb8);
                 const uint16x8_t cr16 = vmovl_u8(cr8);
 
-                auto cvt4 = [&](uint16x4_t y4, uint16x4_t cb4, uint16x4_t cr4,
-                                int16x4_t& r4, int16x4_t& g4, int16x4_t& b4) {
+                auto cvt4 = [&](uint16x4_t y4, uint16x4_t cb4, uint16x4_t cr4, int16x4_t& r4,
+                                int16x4_t& g4, int16x4_t& b4) {
                     const int32x4_t c = vshlq_n_s32(vreinterpretq_s32_u32(vmovl_u16(y4)), 16);
                     const int32x4_t d = vsubq_s32(vreinterpretq_s32_u32(vmovl_u16(cb4)), v_128);
                     const int32x4_t e = vsubq_s32(vreinterpretq_s32_u32(vmovl_u16(cr4)), v_128);
                     const int32x4_t base = vaddq_s32(c, v_half);
                     const int32x4_t ir = vshrq_n_s32(vmlaq_s32(base, v_cr_r, e), 16);
-                    const int32x4_t ig = vshrq_n_s32(vmlaq_s32(vmlaq_s32(base, v_cb_g, d), v_cr_g, e), 16);
+                    const int32x4_t ig =
+                        vshrq_n_s32(vmlaq_s32(vmlaq_s32(base, v_cb_g, d), v_cr_g, e), 16);
                     const int32x4_t ib = vshrq_n_s32(vmlaq_s32(base, v_cb_b, d), 16);
                     r4 = vqmovn_s32(ir);
                     g4 = vqmovn_s32(ig);
@@ -519,7 +546,7 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
                 const uint32_t c1 = cx * 2 + 1;
                 const uint8x16_t cb16 = upsample16(cb_nr + cx, cb_fr + cx);
                 const uint8x16_t cr16 = upsample16(cr_nr + cx, cr_fr + cx);
-                const uint8x16_t y16  = vld1q_u8(y_row + c1);
+                const uint8x16_t y16 = vld1q_u8(y_row + c1);
 
                 uint8x8_t r0, g0, b0, r1, g1, b1;
                 convert8(vget_low_u8(y16), vget_low_u8(cb16), vget_low_u8(cr16), r0, g0, b0);
@@ -552,8 +579,8 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
             const uint32_t cr_v0 = 3u * cr_nr[cx] + cr_fr[cx];
             const uint32_t cr_v1 = 3u * cr_nr[cx_next] + cr_fr[cx_next];
 
-            const uint8_t cb_odd  = static_cast<uint8_t>((3u * cb_v0 + cb_v1 + 8u) >> 4);
-            const uint8_t cr_odd  = static_cast<uint8_t>((3u * cr_v0 + cr_v1 + 8u) >> 4);
+            const uint8_t cb_odd = static_cast<uint8_t>((3u * cb_v0 + cb_v1 + 8u) >> 4);
+            const uint8_t cr_odd = static_cast<uint8_t>((3u * cr_v0 + cr_v1 + 8u) >> 4);
             const uint8_t cb_even = static_cast<uint8_t>((cb_v0 + 3u * cb_v1 + 8u) >> 4);
             const uint8_t cr_even = static_cast<uint8_t>((cr_v0 + 3u * cr_v1 + 8u) >> 4);
 
@@ -573,8 +600,8 @@ void ycbcr420_to_rgb(const uint8_t* y_plane, const uint8_t* cb_sub, const uint8_
             const uint32_t cb_v = (12u * cb_nr[cx_near] + 4u * cb_fr[cx_near] + 8u) >> 4;
             const uint32_t cr_v = (12u * cr_nr[cx_near] + 4u * cr_fr[cx_near] + 8u) >> 4;
             uint8_t* pl = row_dst + static_cast<size_t>(last_c) * channels;
-            ycbcr_pixel_to_rgb(y_row[last_c], static_cast<uint8_t>(cb_v), static_cast<uint8_t>(cr_v),
-                               pl[0], pl[1], pl[2]);
+            ycbcr_pixel_to_rgb(y_row[last_c], static_cast<uint8_t>(cb_v),
+                               static_cast<uint8_t>(cr_v), pl[0], pl[1], pl[2]);
             if (a_row) pl[3] = a_row[last_c];
         }
     }
@@ -608,21 +635,26 @@ int16_t compute_cfl_alpha(const uint8_t* y_plane, const uint8_t* c_plane, size_t
     if (var_y < 1e-4) return 0;
 
     const double alpha = (cov / var_y) * 256.0;
-    return static_cast<int16_t>(std::clamp<int32_t>(static_cast<int32_t>(std::round(alpha)), -512, 512));
+    return static_cast<int16_t>(
+        std::clamp<int32_t>(static_cast<int32_t>(std::round(alpha)), -512, 512));
 }
 
-void cfl_forward(const uint8_t* y_plane, const uint8_t* c_plane, int16_t alpha, int16_t* residual, size_t count) {
+void cfl_forward(const uint8_t* y_plane, const uint8_t* c_plane, int16_t alpha, int16_t* residual,
+                 size_t count) {
     if (!y_plane || !c_plane || !residual) return;
     for (size_t i = 0; i < count; ++i) {
-        const int32_t pred = (static_cast<int32_t>(alpha) * (static_cast<int32_t>(y_plane[i]) - 128)) >> 8;
+        const int32_t pred =
+            (static_cast<int32_t>(alpha) * (static_cast<int32_t>(y_plane[i]) - 128)) >> 8;
         residual[i] = static_cast<int16_t>(c_plane[i]) - static_cast<int16_t>(pred);
     }
 }
 
-void cfl_inverse(const uint8_t* y_plane, const int16_t* residual, int16_t alpha, uint8_t* c_plane, size_t count) {
+void cfl_inverse(const uint8_t* y_plane, const int16_t* residual, int16_t alpha, uint8_t* c_plane,
+                 size_t count) {
     if (!y_plane || !residual || !c_plane) return;
     for (size_t i = 0; i < count; ++i) {
-        const int32_t pred = (static_cast<int32_t>(alpha) * (static_cast<int32_t>(y_plane[i]) - 128)) >> 8;
+        const int32_t pred =
+            (static_cast<int32_t>(alpha) * (static_cast<int32_t>(y_plane[i]) - 128)) >> 8;
         const int32_t c = static_cast<int32_t>(residual[i]) + pred;
         c_plane[i] = static_cast<uint8_t>(std::clamp<int32_t>(c, 0, 255));
     }
@@ -641,16 +673,13 @@ struct XybLuts {
     XybLuts() {
         for (int i = 0; i < 256; ++i) {
             const double u = static_cast<double>(i) / 255.0;
-            const double lin = (u <= 0.04045)
-                ? (u / 12.92)
-                : std::pow((u + 0.055) / 1.055, 2.4);
+            const double lin = (u <= 0.04045) ? (u / 12.92) : std::pow((u + 0.055) / 1.055, 2.4);
             srgb_to_lin[i] = static_cast<float>(lin);
         }
         for (int i = 0; i < 8192; ++i) {
             const double lin = static_cast<double>(i) / 8191.0;
-            const double s = (lin <= 0.0031308)
-                ? (lin * 12.92)
-                : (1.055 * std::pow(lin, 1.0 / 2.4) - 0.055);
+            const double s =
+                (lin <= 0.0031308) ? (lin * 12.92) : (1.055 * std::pow(lin, 1.0 / 2.4) - 0.055);
             const long v = std::lround(s * 255.0);
             lin_to_srgb[i] = static_cast<uint8_t>(std::clamp<long>(v, 0L, 255L));
         }
@@ -669,10 +698,11 @@ static constexpr float kXybYScale = 300.0f;
 static constexpr float kXybXScale = 1200.0f;
 static constexpr float kXybBScale = 180.0f;
 
-} // namespace
+}  // namespace
 
-void rgb_to_xyb_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride, uint8_t channels,
-                    float* y_plane, float* x_plane, float* b_plane, uint8_t* alpha_plane) {
+void rgb_to_xyb_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t row_stride,
+                    uint8_t channels, float* y_plane, float* x_plane, float* b_plane,
+                    uint8_t* alpha_plane) {
     if (!rgb || !y_plane || !x_plane || !b_plane || channels < 3) return;
     const float* to_lin = xyb_luts().srgb_to_lin;
 
@@ -687,7 +717,8 @@ void rgb_to_xyb_f32(const uint8_t* rgb, uint32_t width, uint32_t height, size_t 
 
             const float ops_l = 0.30f * r + 0.622f * g + 0.078f * b + kXybBias;
             const float ops_m = 0.23f * r + 0.692f * g + 0.078f * b + kXybBias;
-            const float ops_s = 0.24342268924547819f * r + 0.20476744424496821f * g + 0.55180986650955360f * b + kXybBias;
+            const float ops_s = 0.24342268924547819f * r + 0.20476744424496821f * g +
+                                0.55180986650955360f * b + kXybBias;
 
             const float lc = std::cbrtf(ops_l) - kXybBiasCbrt;
             const float mc = std::cbrtf(ops_m) - kXybBiasCbrt;
@@ -732,9 +763,9 @@ void xyb_to_rgb_f32(const float* y_plane, const float* x_plane, const float* b_p
             const float ops_m = mp * mp * mp - kXybBias;
             const float ops_s = sp * sp * sp - kXybBias;
 
-            const float r =  11.031566905f * ops_l - 9.866943908f * ops_m - 0.164622997f * ops_s;
-            const float g =  -3.254147381f * ops_l + 4.418770378f * ops_m - 0.164622997f * ops_s;
-            const float b =  -3.658851287f * ops_l + 2.712923046f * ops_m + 1.945928241f * ops_s;
+            const float r = 11.031566905f * ops_l - 9.866943908f * ops_m - 0.164622997f * ops_s;
+            const float g = -3.254147381f * ops_l + 4.418770378f * ops_m - 0.164622997f * ops_s;
+            const float b = -3.658851287f * ops_l + 2.712923046f * ops_m + 1.945928241f * ops_s;
 
             const int ir = std::clamp<int>(static_cast<int>(r * 8191.0f + 0.5f), 0, 8191);
             const int ig = std::clamp<int>(static_cast<int>(g * 8191.0f + 0.5f), 0, 8191);
@@ -751,4 +782,4 @@ void xyb_to_rgb_f32(const float* y_plane, const float* x_plane, const float* b_p
     }
 }
 
-} // namespace oxadel::color
+}  // namespace oxadel::color

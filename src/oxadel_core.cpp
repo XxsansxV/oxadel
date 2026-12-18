@@ -3,15 +3,16 @@
  */
 
 #include "oxadel_core.hpp"
-#include "oxadel_simd_avx2.hpp"
 
 #include <atomic>
+
+#include "oxadel_simd_avx2.hpp"
 #if defined(OXADEL_ENABLE_AVX2)
-#  if defined(_MSC_VER)
-#    include <intrin.h>
-#  elif defined(__GNUC__) || defined(__clang__)
-#    include <cpuid.h>
-#  endif
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif defined(__GNUC__) || defined(__clang__)
+#include <cpuid.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -37,15 +38,12 @@ inline uint16_t read16(const uint8_t* p) {
 }
 
 inline uint32_t read32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) |
-          (static_cast<uint32_t>(p[1]) << 8) |
-          (static_cast<uint32_t>(p[2]) << 16) |
-          (static_cast<uint32_t>(p[3]) << 24);
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
 inline uint64_t read64(const uint8_t* p) {
-    return static_cast<uint64_t>(read32(p)) |
-          (static_cast<uint64_t>(read32(p + 4)) << 32);
+    return static_cast<uint64_t>(read32(p)) | (static_cast<uint64_t>(read32(p + 4)) << 32);
 }
 
 inline void write16(uint8_t* p, uint16_t v) {
@@ -65,52 +63,52 @@ inline void write64(uint8_t* p, uint64_t v) {
     write32(p + 4, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFu));
 }
 
-} // namespace
+}  // namespace
 
 // crc32c() is implemented in src/oxadel_crc.cpp with runtime-dispatched
 // ARMv8 CRC-32C / x86-64 SSE4.2 hardware acceleration and scalar fallback.
 
-void build_quadtree(std::vector<QuadNode>& leaves, std::vector<uint8_t>& tree,
-                    uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t max_tile) {
+void build_quadtree(std::vector<QuadNode>& leaves, std::vector<uint8_t>& tree, uint32_t x,
+                    uint32_t y, uint32_t w, uint32_t h, uint16_t max_tile) {
     const bool split_w = (w > max_tile);
     const bool split_h = (h > max_tile);
 
     if (!split_w && !split_h) {
-        tree.push_back(0); // leaf node
+        tree.push_back(0);  // leaf node
         leaves.push_back({x, y, w, h});
         return;
     }
 
     if (split_w && split_h) {
-        tree.push_back(3); // 4-way quad split
+        tree.push_back(3);  // 4-way quad split
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
 
-        build_quadtree(leaves, tree, x,      y,      w1, h1, max_tile);
-        build_quadtree(leaves, tree, x + w1, y,      w2, h1, max_tile);
-        build_quadtree(leaves, tree, x,      y + h1, w1, h2, max_tile);
+        build_quadtree(leaves, tree, x, y, w1, h1, max_tile);
+        build_quadtree(leaves, tree, x + w1, y, w2, h1, max_tile);
+        build_quadtree(leaves, tree, x, y + h1, w1, h2, max_tile);
         build_quadtree(leaves, tree, x + w1, y + h1, w2, h2, max_tile);
     } else if (split_w) {
-        tree.push_back(1); // vertical split (left/right)
+        tree.push_back(1);  // vertical split (left/right)
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
-        build_quadtree(leaves, tree, x,      y, w1, h, max_tile);
+        build_quadtree(leaves, tree, x, y, w1, h, max_tile);
         build_quadtree(leaves, tree, x + w1, y, w2, h, max_tile);
     } else {
-        tree.push_back(2); // horizontal split (top/bottom)
+        tree.push_back(2);  // horizontal split (top/bottom)
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
-        build_quadtree(leaves, tree, x, y,      w, h1, max_tile);
+        build_quadtree(leaves, tree, x, y, w, h1, max_tile);
         build_quadtree(leaves, tree, x, y + h1, w, h2, max_tile);
     }
 }
 
-void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>& tree,
-                             uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                             uint16_t max_tile, uint16_t min_tile,
-                             const uint8_t* img_data, uint32_t img_stride, uint8_t channels) {
+void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>& tree, uint32_t x,
+                             uint32_t y, uint32_t w, uint32_t h, uint16_t max_tile,
+                             uint16_t min_tile, const uint8_t* img_data, uint32_t img_stride,
+                             uint8_t channels) {
     if (!img_data) {
         build_quadtree(leaves, tree, x, y, w, h, max_tile);
         return;
@@ -118,9 +116,11 @@ void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>
 
     // 1. Fast check if block is completely solid
     bool solid = true;
-    const uint8_t* p0 = img_data + static_cast<size_t>(y) * img_stride + static_cast<size_t>(x) * channels;
+    const uint8_t* p0 =
+        img_data + static_cast<size_t>(y) * img_stride + static_cast<size_t>(x) * channels;
     for (uint32_t ly = 0; ly < h; ++ly) {
-        const uint8_t* row = img_data + static_cast<size_t>(y + ly) * img_stride + static_cast<size_t>(x) * channels;
+        const uint8_t* row =
+            img_data + static_cast<size_t>(y + ly) * img_stride + static_cast<size_t>(x) * channels;
         for (uint32_t lx = 0; lx < w; ++lx) {
             if (std::memcmp(row + static_cast<size_t>(lx) * channels, p0, channels) != 0) {
                 solid = false;
@@ -152,11 +152,14 @@ void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>
         uint64_t sum = 0, sum_sq = 0, count = 0;
         const uint32_t step = 4;
         for (uint32_t ly = 0; ly < h; ly += step) {
-            const uint8_t* row = img_data + static_cast<size_t>(y + ly) * img_stride + static_cast<size_t>(x) * channels;
+            const uint8_t* row = img_data + static_cast<size_t>(y + ly) * img_stride +
+                                 static_cast<size_t>(x) * channels;
             for (uint32_t lx = 0; lx < w; lx += step) {
-                const uint32_t lum = (channels >= 3)
-                    ? ((row[lx * channels] * 77 + row[lx * channels + 1] * 150 + row[lx * channels + 2] * 29) >> 8)
-                    : row[lx * channels];
+                const uint32_t lum =
+                    (channels >= 3) ? ((row[lx * channels] * 77 + row[lx * channels + 1] * 150 +
+                                        row[lx * channels + 2] * 29) >>
+                                       8)
+                                    : row[lx * channels];
                 sum += lum;
                 sum_sq += lum * lum;
                 count++;
@@ -179,28 +182,36 @@ void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>
     const bool can_split_h = split_h || (h > min_tile);
 
     if (can_split_w && can_split_h) {
-        tree.push_back(3); // Quad split
+        tree.push_back(3);  // Quad split
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
 
-        build_quadtree_adaptive(leaves, tree, x,      y,      w1, h1, max_tile, min_tile, img_data, img_stride, channels);
-        build_quadtree_adaptive(leaves, tree, x + w1, y,      w2, h1, max_tile, min_tile, img_data, img_stride, channels);
-        build_quadtree_adaptive(leaves, tree, x,      y + h1, w1, h2, max_tile, min_tile, img_data, img_stride, channels);
-        build_quadtree_adaptive(leaves, tree, x + w1, y + h1, w2, h2, max_tile, min_tile, img_data, img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x, y, w1, h1, max_tile, min_tile, img_data,
+                                img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x + w1, y, w2, h1, max_tile, min_tile, img_data,
+                                img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x, y + h1, w1, h2, max_tile, min_tile, img_data,
+                                img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x + w1, y + h1, w2, h2, max_tile, min_tile, img_data,
+                                img_stride, channels);
     } else if (can_split_w) {
-        tree.push_back(1); // Vertical split
+        tree.push_back(1);  // Vertical split
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
-        build_quadtree_adaptive(leaves, tree, x,      y, w1, h, max_tile, min_tile, img_data, img_stride, channels);
-        build_quadtree_adaptive(leaves, tree, x + w1, y, w2, h, max_tile, min_tile, img_data, img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x, y, w1, h, max_tile, min_tile, img_data, img_stride,
+                                channels);
+        build_quadtree_adaptive(leaves, tree, x + w1, y, w2, h, max_tile, min_tile, img_data,
+                                img_stride, channels);
     } else if (can_split_h) {
-        tree.push_back(2); // Horizontal split
+        tree.push_back(2);  // Horizontal split
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
-        build_quadtree_adaptive(leaves, tree, x, y,      w, h1, max_tile, min_tile, img_data, img_stride, channels);
-        build_quadtree_adaptive(leaves, tree, x, y + h1, w, h2, max_tile, min_tile, img_data, img_stride, channels);
+        build_quadtree_adaptive(leaves, tree, x, y, w, h1, max_tile, min_tile, img_data, img_stride,
+                                channels);
+        build_quadtree_adaptive(leaves, tree, x, y + h1, w, h2, max_tile, min_tile, img_data,
+                                img_stride, channels);
     } else {
         tree.push_back(0);
         leaves.push_back({x, y, w, h});
@@ -209,38 +220,37 @@ void build_quadtree_adaptive(std::vector<QuadNode>& leaves, std::vector<uint8_t>
 
 namespace {
 
-void decode_tree_node(const uint8_t*& p, const uint8_t* end,
-                      uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                      std::vector<QuadNode>& leaves) {
+void decode_tree_node(const uint8_t*& p, const uint8_t* end, uint32_t x, uint32_t y, uint32_t w,
+                      uint32_t h, std::vector<QuadNode>& leaves) {
     if (p >= end) throw std::runtime_error("truncated quadtree bitstream");
     const uint8_t type = *p++;
 
     switch (type) {
-        case 0: // Leaf
+        case 0:  // Leaf
             leaves.push_back({x, y, w, h});
             break;
-        case 1: { // Vertical split
+        case 1: {  // Vertical split
             const uint32_t w1 = (w + 1) / 2;
             const uint32_t w2 = w - w1;
-            decode_tree_node(p, end, x,      y, w1, h, leaves);
+            decode_tree_node(p, end, x, y, w1, h, leaves);
             decode_tree_node(p, end, x + w1, y, w2, h, leaves);
             break;
         }
-        case 2: { // Horizontal split
+        case 2: {  // Horizontal split
             const uint32_t h1 = (h + 1) / 2;
             const uint32_t h2 = h - h1;
-            decode_tree_node(p, end, x, y,      w, h1, leaves);
+            decode_tree_node(p, end, x, y, w, h1, leaves);
             decode_tree_node(p, end, x, y + h1, w, h2, leaves);
             break;
         }
-        case 3: { // Quad split
+        case 3: {  // Quad split
             const uint32_t w1 = (w + 1) / 2;
             const uint32_t w2 = w - w1;
             const uint32_t h1 = (h + 1) / 2;
             const uint32_t h2 = h - h1;
-            decode_tree_node(p, end, x,      y,      w1, h1, leaves);
-            decode_tree_node(p, end, x + w1, y,      w2, h1, leaves);
-            decode_tree_node(p, end, x,      y + h1, w1, h2, leaves);
+            decode_tree_node(p, end, x, y, w1, h1, leaves);
+            decode_tree_node(p, end, x + w1, y, w2, h1, leaves);
+            decode_tree_node(p, end, x, y + h1, w1, h2, leaves);
             decode_tree_node(p, end, x + w1, y + h1, w2, h2, leaves);
             break;
         }
@@ -249,7 +259,7 @@ void decode_tree_node(const uint8_t*& p, const uint8_t* end,
     }
 }
 
-} // namespace
+}  // namespace
 
 std::vector<QuadNode> deserialize_quadtree(const uint8_t* tree_data, size_t tree_size,
                                            uint32_t width, uint32_t height) {
@@ -269,7 +279,7 @@ std::vector<uint8_t> write_header(const Header& h) {
 
     // Oxadel container magic "OXAD"
     std::memcpy(buf.data(), "OXAD", 4);
-    buf[4] = 1; // version
+    buf[4] = 1;  // version
     buf[5] = h.profile;
     buf[6] = h.color_space;
     buf[7] = h.depth;
@@ -369,10 +379,10 @@ ContainerInfo parse_container(const uint8_t* data, size_t size) {
         return cur + delta;
     };
 
-    const uint64_t meta_start    = kHeaderSize;
-    const uint64_t tree_start    = checked_advance(meta_start, h.metadata_len);
-    const uint64_t shared_start  = checked_advance(tree_start, h.tree_len);
-    const uint64_t table_start   = checked_advance(shared_start, h.shared_table_len);
+    const uint64_t meta_start = kHeaderSize;
+    const uint64_t tree_start = checked_advance(meta_start, h.metadata_len);
+    const uint64_t shared_start = checked_advance(tree_start, h.tree_len);
+    const uint64_t table_start = checked_advance(shared_start, h.shared_table_len);
     const uint64_t records_bytes = static_cast<uint64_t>(h.leaf_count) * kRecordSize;
     const uint64_t payload_start = checked_advance(table_start, records_bytes);
     (void)checked_advance(payload_start, h.payload_len);
@@ -418,9 +428,9 @@ ContainerInfo parse_container(const uint8_t* data, size_t size) {
     return info;
 }
 
-bool walk_quadtree(const uint8_t* tree, size_t tree_len, size_t& pos,
-                   uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t max_tile,
-                   std::vector<QuadNode>& leaves, uint32_t expected_count) {
+bool walk_quadtree(const uint8_t* tree, size_t tree_len, size_t& pos, uint32_t x, uint32_t y,
+                   uint32_t w, uint32_t h, uint16_t max_tile, std::vector<QuadNode>& leaves,
+                   uint32_t expected_count) {
     if (!tree || pos >= tree_len) return false;
     const uint8_t tag = tree[pos++];
 
@@ -429,27 +439,32 @@ bool walk_quadtree(const uint8_t* tree, size_t tree_len, size_t& pos,
         leaves.push_back({x, y, w, h});
         return true;
     }
-    if (tag == 1) { // vertical split
+    if (tag == 1) {  // vertical split
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
-        return walk_quadtree(tree, tree_len, pos, x,      y, w1, h, max_tile, leaves, expected_count) &&
-               walk_quadtree(tree, tree_len, pos, x + w1, y, w2, h, max_tile, leaves, expected_count);
+        return walk_quadtree(tree, tree_len, pos, x, y, w1, h, max_tile, leaves, expected_count) &&
+               walk_quadtree(tree, tree_len, pos, x + w1, y, w2, h, max_tile, leaves,
+                             expected_count);
     }
-    if (tag == 2) { // horizontal split
+    if (tag == 2) {  // horizontal split
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
-        return walk_quadtree(tree, tree_len, pos, x, y,      w, h1, max_tile, leaves, expected_count) &&
-               walk_quadtree(tree, tree_len, pos, x, y + h1, w, h2, max_tile, leaves, expected_count);
+        return walk_quadtree(tree, tree_len, pos, x, y, w, h1, max_tile, leaves, expected_count) &&
+               walk_quadtree(tree, tree_len, pos, x, y + h1, w, h2, max_tile, leaves,
+                             expected_count);
     }
-    if (tag == 3) { // quad split
+    if (tag == 3) {  // quad split
         const uint32_t w1 = (w + 1) / 2;
         const uint32_t w2 = w - w1;
         const uint32_t h1 = (h + 1) / 2;
         const uint32_t h2 = h - h1;
-        return walk_quadtree(tree, tree_len, pos, x,      y,      w1, h1, max_tile, leaves, expected_count) &&
-               walk_quadtree(tree, tree_len, pos, x + w1, y,      w2, h1, max_tile, leaves, expected_count) &&
-               walk_quadtree(tree, tree_len, pos, x,      y + h1, w1, h2, max_tile, leaves, expected_count) &&
-               walk_quadtree(tree, tree_len, pos, x + w1, y + h1, w2, h2, max_tile, leaves, expected_count);
+        return walk_quadtree(tree, tree_len, pos, x, y, w1, h1, max_tile, leaves, expected_count) &&
+               walk_quadtree(tree, tree_len, pos, x + w1, y, w2, h1, max_tile, leaves,
+                             expected_count) &&
+               walk_quadtree(tree, tree_len, pos, x, y + h1, w1, h2, max_tile, leaves,
+                             expected_count) &&
+               walk_quadtree(tree, tree_len, pos, x + w1, y + h1, w2, h2, max_tile, leaves,
+                             expected_count);
     }
     return false;
 }
@@ -462,8 +477,8 @@ FormatType detect_format(const uint8_t* data, size_t size) {
 
 namespace {
 
-inline void deblock_vertical_seam(uint8_t* pixels, uint32_t width, uint8_t channels, uint8_t active_ch,
-                                  uint32_t bx, uint32_t y_start, uint32_t y_end,
+inline void deblock_vertical_seam(uint8_t* pixels, uint32_t width, uint8_t channels,
+                                  uint8_t active_ch, uint32_t bx, uint32_t y_start, uint32_t y_end,
                                   int32_t thresh, int32_t max_tc) {
     if (bx < 2 || bx + 1 >= width) return;
     for (uint32_t y = y_start; y < y_end; ++y) {
@@ -475,18 +490,22 @@ inline void deblock_vertical_seam(uint8_t* pixels, uint32_t width, uint8_t chann
             const int32_t q1 = row[1 * static_cast<ptrdiff_t>(channels) + c];
 
             const int32_t d = q0 - p0;
-            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
+            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 &&
+                std::abs(q1 - q0) < thresh / 2) {
                 const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
-                row[-1 * static_cast<ptrdiff_t>(channels) + c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
-                row[0 * static_cast<ptrdiff_t>(channels) + c]  = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
+                row[-1 * static_cast<ptrdiff_t>(channels) + c] =
+                    static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
+                row[0 * static_cast<ptrdiff_t>(channels) + c] =
+                    static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
             }
         }
     }
 }
 
-inline void deblock_horizontal_seam(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels, uint8_t active_ch,
-                                    uint32_t by, uint32_t x_start, uint32_t x_end,
-                                    int32_t thresh, int32_t max_tc) {
+inline void deblock_horizontal_seam(uint8_t* pixels, uint32_t width, uint32_t height,
+                                    uint8_t channels, uint8_t active_ch, uint32_t by,
+                                    uint32_t x_start, uint32_t x_end, int32_t thresh,
+                                    int32_t max_tc) {
     if (by < 2 || by + 1 >= height) return;
     for (uint32_t x = x_start; x < x_end; ++x) {
         uint8_t* col_top1 = pixels + (static_cast<size_t>(by - 2) * width + x) * channels;
@@ -501,7 +520,8 @@ inline void deblock_horizontal_seam(uint8_t* pixels, uint32_t width, uint32_t he
             const int32_t q1 = col_bot1[c];
 
             const int32_t d = q0 - p0;
-            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 && std::abs(q1 - q0) < thresh / 2) {
+            if (std::abs(d) < thresh && std::abs(p1 - p0) < thresh / 2 &&
+                std::abs(q1 - q0) < thresh / 2) {
                 const int32_t delta = std::clamp(d / 4, -max_tc, max_tc);
                 col_top0[c] = static_cast<uint8_t>(std::clamp(p0 + delta, 0, 255));
                 col_bot0[c] = static_cast<uint8_t>(std::clamp(q0 - delta, 0, 255));
@@ -510,11 +530,12 @@ inline void deblock_horizontal_seam(uint8_t* pixels, uint32_t width, uint32_t he
     }
 }
 
-} // namespace
+}  // namespace
 
 void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
                           uint16_t max_tile, uint8_t quality) {
-    if (!pixels || quality >= 75 || width < 4 || height < 4 || max_tile < 16 || channels == 0) return;
+    if (!pixels || quality >= 75 || width < 4 || height < 4 || max_tile < 16 || channels == 0)
+        return;
 
     const int32_t thresh = 12 + (100 - quality) / 3;
     const int32_t max_tc = std::max(1, (100 - quality) / 8);
@@ -524,13 +545,15 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
         deblock_vertical_seam(pixels, width, channels, active_ch, bx, 0, height, thresh, max_tc);
     }
     for (uint32_t by = max_tile; by + 1 < height; by += max_tile) {
-        deblock_horizontal_seam(pixels, width, height, channels, active_ch, by, 0, width, thresh, max_tc);
+        deblock_horizontal_seam(pixels, width, height, channels, active_ch, by, 0, width, thresh,
+                                max_tc);
     }
 }
 
 void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
                           const std::vector<LeafRecord>& leaves, uint8_t quality) {
-    if (!pixels || quality >= 75 || width < 4 || height < 4 || channels == 0 || leaves.size() <= 1) return;
+    if (!pixels || quality >= 75 || width < 4 || height < 4 || channels == 0 || leaves.size() <= 1)
+        return;
 
     const int32_t thresh = 12 + (100 - quality) / 3;
     const int32_t max_tc = std::max(1, (100 - quality) / 8);
@@ -542,23 +565,21 @@ void apply_deblock_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint
         const uint32_t y_end = std::min(height, leaf.y + leaf.h);
         const uint32_t x_end = std::min(width, leaf.x + leaf.w);
         if (leaf.x >= 2 && leaf.x + 1 < width) {
-            deblock_vertical_seam(pixels, width, channels, active_ch, leaf.x, leaf.y, y_end, thresh, max_tc);
+            deblock_vertical_seam(pixels, width, channels, active_ch, leaf.x, leaf.y, y_end, thresh,
+                                  max_tc);
         }
         if (leaf.y >= 2 && leaf.y + 1 < height) {
-            deblock_horizontal_seam(pixels, width, height, channels, active_ch, leaf.y, leaf.x, x_end, thresh, max_tc);
+            deblock_horizontal_seam(pixels, width, height, channels, active_ch, leaf.y, leaf.x,
+                                    x_end, thresh, max_tc);
         }
     }
 }
 
 namespace {
 
-inline void epf_filter_span(uint8_t* dst_row,
-                            const uint8_t* up_row,
-                            const uint8_t* mid_row,
-                            const uint8_t* next_row,
-                            uint32_t x_start, uint32_t x_end,
-                            uint8_t channels, uint8_t active_ch,
-                            int32_t sigma, int32_t center_w,
+inline void epf_filter_span(uint8_t* dst_row, const uint8_t* up_row, const uint8_t* mid_row,
+                            const uint8_t* next_row, uint32_t x_start, uint32_t x_end,
+                            uint8_t channels, uint8_t active_ch, int32_t sigma, int32_t center_w,
                             const uint32_t* rcp_lut) {
     uint32_t x = x_start;
 #if defined(OXADEL_NEON)
@@ -589,9 +610,12 @@ inline void epf_filter_span(uint8_t* dst_row,
             const int16x8_t wu = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pu, pc)), v_zero);
             const int16x8_t wd = vmaxq_s16(vsubq_s16(v_sigma, edge_diff_rgb_neon(pd, pc)), v_zero);
 
-            const int16x8_t wsum_v = vaddq_s16(v_cw, vaddq_s16(vaddq_s16(wl, wr), vaddq_s16(wu, wd)));
-            const float32x4_t inv_lo = vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_low_s16(wsum_v))));
-            const float32x4_t inv_hi = vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_high_s16(wsum_v))));
+            const int16x8_t wsum_v =
+                vaddq_s16(v_cw, vaddq_s16(vaddq_s16(wl, wr), vaddq_s16(wu, wd)));
+            const float32x4_t inv_lo =
+                vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_low_s16(wsum_v))));
+            const float32x4_t inv_hi =
+                vdivq_f32(v_one, vcvtq_f32_s32(vmovl_s16(vget_high_s16(wsum_v))));
 
             uint8x8x3_t out;
             for (int c = 0; c < 3; ++c) {
@@ -601,15 +625,17 @@ inline void epf_filter_span(uint8_t* dst_row,
                 const int16x8_t cu = vreinterpretq_s16_u16(vmovl_u8(pu.val[c]));
                 const int16x8_t cd = vreinterpretq_s16_u16(vmovl_u8(pd.val[c]));
 
-                int32x4_t acc_lo = vmlal_s16(vmlal_s16(vmull_s16(vget_low_s16(v_cw), vget_low_s16(cc)),
-                                                       vget_low_s16(wl), vget_low_s16(cl)),
-                                             vget_low_s16(wr), vget_low_s16(cr));
+                int32x4_t acc_lo =
+                    vmlal_s16(vmlal_s16(vmull_s16(vget_low_s16(v_cw), vget_low_s16(cc)),
+                                        vget_low_s16(wl), vget_low_s16(cl)),
+                              vget_low_s16(wr), vget_low_s16(cr));
                 acc_lo = vmlal_s16(vmlal_s16(acc_lo, vget_low_s16(wu), vget_low_s16(cu)),
                                    vget_low_s16(wd), vget_low_s16(cd));
 
-                int32x4_t acc_hi = vmlal_s16(vmlal_s16(vmull_s16(vget_high_s16(v_cw), vget_high_s16(cc)),
-                                                       vget_high_s16(wl), vget_high_s16(cl)),
-                                             vget_high_s16(wr), vget_high_s16(cr));
+                int32x4_t acc_hi =
+                    vmlal_s16(vmlal_s16(vmull_s16(vget_high_s16(v_cw), vget_high_s16(cc)),
+                                        vget_high_s16(wl), vget_high_s16(cl)),
+                              vget_high_s16(wr), vget_high_s16(cr));
                 acc_hi = vmlal_s16(vmlal_s16(acc_hi, vget_high_s16(wu), vget_high_s16(cu)),
                                    vget_high_s16(wd), vget_high_s16(cd));
 
@@ -625,8 +651,8 @@ inline void epf_filter_span(uint8_t* dst_row,
     if (channels == 3) {
 #if defined(OXADEL_ENABLE_AVX2)
         if (x + 16 <= x_end && oxadel::simd::has_avx2()) {
-            x = oxadel::simd::epf_filter_span_rgb_avx2(
-                dst_row, up_row, mid_row, next_row, x, x_end, sigma, center_w);
+            x = oxadel::simd::epf_filter_span_rgb_avx2(dst_row, up_row, mid_row, next_row, x, x_end,
+                                                       sigma, center_w);
         }
 #endif
         const __m128i v_sigma = _mm_set1_epi16(static_cast<int16_t>(sigma));
@@ -637,8 +663,8 @@ inline void epf_filter_span(uint8_t* dst_row,
         auto abs_diff_s16 = [](__m128i a, __m128i b) -> __m128i {
             return _mm_sub_epi16(_mm_max_epi16(a, b), _mm_min_epi16(a, b));
         };
-        auto edge_weight = [&](__m128i nr, __m128i ng, __m128i nb,
-                               __m128i cr, __m128i cg, __m128i cb) -> __m128i {
+        auto edge_weight = [&](__m128i nr, __m128i ng, __m128i nb, __m128i cr, __m128i cg,
+                               __m128i cb) -> __m128i {
             const __m128i dr = abs_diff_s16(nr, cr);
             const __m128i dg = abs_diff_s16(ng, cg);
             const __m128i db = abs_diff_s16(nb, cb);
@@ -691,19 +717,25 @@ inline void epf_filter_span(uint8_t* dst_row,
             const __m128i wu = edge_weight(vur, vug, vub, cr, cg, cb);
             const __m128i wd = edge_weight(vdr, vdg, vdb, cr, cg, cb);
 
-            const __m128i wsum = _mm_add_epi16(v_cw, _mm_add_epi16(_mm_add_epi16(wl, wr), _mm_add_epi16(wu, wd)));
-            const __m128 inv_lo = _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpacklo_epi16(wsum, v_zero)));
-            const __m128 inv_hi = _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpackhi_epi16(wsum, v_zero)));
+            const __m128i wsum =
+                _mm_add_epi16(v_cw, _mm_add_epi16(_mm_add_epi16(wl, wr), _mm_add_epi16(wu, wd)));
+            const __m128 inv_lo =
+                _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpacklo_epi16(wsum, v_zero)));
+            const __m128 inv_hi =
+                _mm_div_ps(v_one, _mm_cvtepi32_ps(_mm_unpackhi_epi16(wsum, v_zero)));
 
-            auto blend_ch = [&](__m128i vc, __m128i vl, __m128i vr, __m128i vu, __m128i vd, uint8_t* dst_buf) {
+            auto blend_ch = [&](__m128i vc, __m128i vl, __m128i vr, __m128i vu, __m128i vd,
+                                uint8_t* dst_buf) {
                 // sigma <= 32 => wsum <= 256 => acc <= 255*256 = 65280 <= 65535 (fits exact uint16)
                 __m128i acc = _mm_mullo_epi16(v_cw, vc);
                 acc = _mm_add_epi16(acc, _mm_mullo_epi16(wl, vl));
                 acc = _mm_add_epi16(acc, _mm_mullo_epi16(wr, vr));
                 acc = _mm_add_epi16(acc, _mm_mullo_epi16(wu, vu));
                 acc = _mm_add_epi16(acc, _mm_mullo_epi16(wd, vd));
-                const __m128i r_lo = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(acc, v_zero)), inv_lo));
-                const __m128i r_hi = _mm_cvtps_epi32(_mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(acc, v_zero)), inv_hi));
+                const __m128i r_lo = _mm_cvtps_epi32(
+                    _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(acc, v_zero)), inv_lo));
+                const __m128i r_hi = _mm_cvtps_epi32(
+                    _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(acc, v_zero)), inv_hi));
                 const __m128i packed = _mm_packus_epi16(_mm_packs_epi32(r_lo, r_hi), v_zero);
                 _mm_store_si128(reinterpret_cast<__m128i*>(dst_buf), packed);
             };
@@ -754,42 +786,50 @@ inline void epf_filter_span(uint8_t* dst_row,
         const int32_t half = wsum >> 1;
         const uint64_t rcp = rcp_lut[wsum];
         for (uint8_t c = 0; c < active_ch; ++c) {
-            const int32_t acc = center_w * pc[c] + wl * pl[c] + wr * pr[c] + wu * pu[c] + wd * pd[c];
-            dst_row[off + c] = static_cast<uint8_t>((static_cast<uint64_t>(acc + half) * rcp) >> 28);
+            const int32_t acc =
+                center_w * pc[c] + wl * pl[c] + wr * pr[c] + wu * pu[c] + wd * pd[c];
+            dst_row[off + c] =
+                static_cast<uint8_t>((static_cast<uint64_t>(acc + half) * rcp) >> 28);
         }
     }
 }
 
-} // namespace
+}  // namespace
 
 void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t channels,
                       const std::vector<LeafRecord>& leaves, uint8_t quality, uint32_t threads) {
-    // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 72) on wavelet tiles only
-    if (!pixels || quality >= 72 || width < 3 || height < 3 || channels == 0 || leaves.empty()) return;
+    // Edge-Preserving Loop Filter: active at low-to-mid lossy qualities (Q < 72) on wavelet tiles
+    // only
+    if (!pixels || quality >= 72 || width < 3 || height < 3 || channels == 0 || leaves.empty())
+        return;
 
     const double t = (100.0 - static_cast<double>(quality)) / 100.0;
     const double base_step = 1.35 + 56.0 * std::pow(t, 1.85);
     const double fade = std::min(1.0, (72.0 - static_cast<double>(quality)) / 24.0);
-    const int32_t sigma = std::min<int32_t>(32, static_cast<int32_t>(std::lround(base_step * 0.55 * fade)));
+    const int32_t sigma =
+        std::min<int32_t>(32, static_cast<int32_t>(std::lround(base_step * 0.55 * fade)));
     if (sigma < 3) return;
 
     bool all_wavelet = true;
     bool any_wavelet = false;
     for (const auto& leaf : leaves) {
-        if (leaf.codec == OXADEL_CODEC_WAVELET) any_wavelet = true;
-        else all_wavelet = false;
+        if (leaf.codec == OXADEL_CODEC_WAVELET)
+            any_wavelet = true;
+        else
+            all_wavelet = false;
     }
     if (!any_wavelet) return;
 
     const uint8_t active_ch = (channels == 4) ? 3 : ((channels == 2) ? 1 : channels);
     const size_t row_bytes = static_cast<size_t>(width) * channels;
-    const int32_t center_w = sigma * 4; // Preserve subtle micro-detail while damping ringing
+    const int32_t center_w = sigma * 4;  // Preserve subtle micro-detail while damping ringing
     const int32_t max_wsum = center_w + 4 * sigma;
 
     // Precompute exact 28-bit reciprocals for scalar/tail path
     std::vector<uint32_t> rcp_lut(static_cast<size_t>(max_wsum) + 1u, 0u);
     for (int32_t w = center_w; w <= max_wsum; ++w) {
-        rcp_lut[w] = static_cast<uint32_t>(((1ULL << 28) + static_cast<uint64_t>(w) - 1ULL) / static_cast<uint64_t>(w));
+        rcp_lut[w] = static_cast<uint32_t>(((1ULL << 28) + static_cast<uint64_t>(w) - 1ULL) /
+                                           static_cast<uint64_t>(w));
     }
 
     // Partition interior rows [1, height - 1) into fixed deterministic strips so output
@@ -833,24 +873,24 @@ void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t 
         for (uint32_t y = sy0; y < sy1; ++y) {
             uint8_t* dst_row = pixels + static_cast<size_t>(y) * row_bytes;
             const uint8_t* next_row = (y + 1u == sy1)
-                ? strip_bot[s].data()
-                : (pixels + static_cast<size_t>(y + 1u) * row_bytes);
+                                          ? strip_bot[s].data()
+                                          : (pixels + static_cast<size_t>(y + 1u) * row_bytes);
             std::memcpy(cur_orig.data(), dst_row, row_bytes);
 
             const uint8_t* up_row = prev_orig.data();
             const uint8_t* mid_row = cur_orig.data();
 
             if (all_wavelet) {
-                epf_filter_span(dst_row, up_row, mid_row, next_row,
-                                1u, width - 1u, channels, active_ch, sigma, center_w, rcp_lut.data());
+                epf_filter_span(dst_row, up_row, mid_row, next_row, 1u, width - 1u, channels,
+                                active_ch, sigma, center_w, rcp_lut.data());
             } else {
                 for (const LeafRecord* leaf : strip_leaves) {
                     if (y < leaf->y || y >= leaf->y + leaf->h) continue;
                     const uint32_t x_start = std::max<uint32_t>(1u, leaf->x);
-                    const uint32_t x_end   = std::min<uint32_t>(width - 1u, leaf->x + leaf->w);
+                    const uint32_t x_end = std::min<uint32_t>(width - 1u, leaf->x + leaf->w);
                     if (x_start < x_end) {
-                        epf_filter_span(dst_row, up_row, mid_row, next_row,
-                                        x_start, x_end, channels, active_ch, sigma, center_w, rcp_lut.data());
+                        epf_filter_span(dst_row, up_row, mid_row, next_row, x_start, x_end,
+                                        channels, active_ch, sigma, center_w, rcp_lut.data());
                     }
                 }
             }
@@ -871,11 +911,12 @@ void apply_epf_filter(uint8_t* pixels, uint32_t width, uint32_t height, uint8_t 
                 for (uint32_t s = s0; s < s1; ++s) process_strip(s);
             });
         }
-        for (auto& w : workers) if (w.joinable()) w.join();
+        for (auto& w : workers)
+            if (w.joinable()) w.join();
     }
 }
 
-} // namespace oxadel::core
+}  // namespace oxadel::core
 
 namespace oxadel::simd {
 
@@ -885,39 +926,39 @@ std::atomic<int> g_avx2_override{-1};
 
 bool detect_avx2_hw() {
 #if defined(OXADEL_ENABLE_AVX2)
-#  if defined(_MSC_VER)
+#if defined(_MSC_VER)
     int regs[4] = {0, 0, 0, 0};
     __cpuid(regs, 0);
     if (regs[0] < 7) return false;
     __cpuid(regs, 1);
     const bool osxsave = (regs[2] & (1 << 27)) != 0;
-    const bool avx     = (regs[2] & (1 << 28)) != 0;
+    const bool avx = (regs[2] & (1 << 28)) != 0;
     if (!osxsave || !avx) return false;
     const unsigned long long xcr0 = _xgetbv(0);
     if ((xcr0 & 0x6ULL) != 0x6ULL) return false;
     __cpuidex(regs, 7, 0);
     return (regs[1] & (1 << 5)) != 0;
-#  elif defined(__GNUC__) || defined(__clang__)
+#elif defined(__GNUC__) || defined(__clang__)
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
     if (__get_cpuid_max(0, nullptr) < 7) return false;
     if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
     const bool osxsave = (ecx & (1u << 27)) != 0;
-    const bool avx     = (ecx & (1u << 28)) != 0;
+    const bool avx = (ecx & (1u << 28)) != 0;
     if (!osxsave || !avx) return false;
     unsigned int xcr0_lo = 0, xcr0_hi = 0;
     __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
     if ((xcr0_lo & 0x6u) != 0x6u) return false;
     __cpuid_count(7, 0, eax, ebx, ecx, edx);
     return (ebx & (1u << 5)) != 0;
-#  else
+#else
     return false;
-#  endif
+#endif
 #else
     return false;
 #endif
 }
 
-} // namespace
+}  // namespace
 
 bool has_avx2() {
     static const bool hw = detect_avx2_hw();
@@ -927,8 +968,6 @@ bool has_avx2() {
     return hw;
 }
 
-void set_avx2_override(int mode) {
-    g_avx2_override.store(mode, std::memory_order_relaxed);
-}
+void set_avx2_override(int mode) { g_avx2_override.store(mode, std::memory_order_relaxed); }
 
-} // namespace oxadel::simd
+}  // namespace oxadel::simd

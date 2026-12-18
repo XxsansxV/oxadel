@@ -1,9 +1,3 @@
-#include "oxadel_anti_rot.hpp"
-#include "oxadel_color.hpp"
-#include "oxadel_core.hpp"
-#include "oxadel_simd_avx2.hpp"
-#include "oxadel_wavelet.hpp"
-
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -11,15 +5,21 @@
 #include <cstring>
 #include <vector>
 
+#include "oxadel_anti_rot.hpp"
+#include "oxadel_color.hpp"
+#include "oxadel_core.hpp"
+#include "oxadel_simd_avx2.hpp"
+#include "oxadel_wavelet.hpp"
+
 static int g_failures = 0;
 
-#define CHECK(cond, msg)                                                                   \
-    do {                                                                                   \
-        if (!(cond)) {                                                                     \
-            std::fprintf(stderr, "[SIMD PARITY FAIL] %s (line %d)\n", (msg), __LINE__);    \
-            ++g_failures;                                                                  \
-            return;                                                                        \
-        }                                                                                  \
+#define CHECK(cond, msg)                                                                \
+    do {                                                                                \
+        if (!(cond)) {                                                                  \
+            std::fprintf(stderr, "[SIMD PARITY FAIL] %s (line %d)\n", (msg), __LINE__); \
+            ++g_failures;                                                               \
+            return;                                                                     \
+        }                                                                               \
     } while (0)
 
 static double ms_since(std::chrono::steady_clock::time_point t0) {
@@ -55,7 +55,8 @@ static void test_wavelet_f32_parity() {
     // Also test odd dimensions
     const uint32_t ow = 137, oh = 99;
     std::vector<float> odd_in(static_cast<size_t>(ow) * oh);
-    for (size_t i = 0; i < odd_in.size(); ++i) odd_in[i] = static_cast<float>((i * 29u) % 255u) - 127.5f;
+    for (size_t i = 0; i < odd_in.size(); ++i)
+        odd_in[i] = static_cast<float>((i * 29u) % 255u) - 127.5f;
     std::vector<float> oinv_s(odd_in.size()), oinv_v(odd_in.size());
     oxadel::simd::set_avx2_override(0);
     auto ofwd_s = oxadel::wavelet::forward_2d_f32(odd_in.data(), ow, oh, 3);
@@ -73,13 +74,14 @@ static void test_wavelet_f32_parity() {
 }
 
 static void test_color_parity() {
-    const uint32_t w = 515, h = 387; // odd dimensions to exercise both SIMD body & scalar tail
+    const uint32_t w = 515, h = 387;  // odd dimensions to exercise both SIMD body & scalar tail
     const size_t n = static_cast<size_t>(w) * h;
     const uint32_t cw = (w + 1) / 2, ch = (h + 1) / 2;
 
     for (uint8_t channels : {uint8_t{3}, uint8_t{4}}) {
         std::vector<uint8_t> rgb(n * channels);
-        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<uint8_t>((i * 73u + 19u) & 255u);
+        for (size_t i = 0; i < rgb.size(); ++i)
+            rgb[i] = static_cast<uint8_t>((i * 73u + 19u) & 255u);
 
         // 1. YCoCg-R forward & inverse
         std::vector<int16_t> y_s(n), co_s(n), cg_s(n), y_v(n), co_v(n), cg_v(n);
@@ -90,7 +92,8 @@ static void test_color_parity() {
         oxadel::color::rgb_to_ycocg_r(rgb.data(), n, channels, y_s.data(), co_s.data(), cg_s.data(),
                                       channels == 4 ? a_s.data() : nullptr);
         oxadel::color::ycocg_r_to_rgb(y_s.data(), co_s.data(), cg_s.data(),
-                                      channels == 4 ? a_s.data() : nullptr, n, channels, out_s.data());
+                                      channels == 4 ? a_s.data() : nullptr, n, channels,
+                                      out_s.data());
         double t_yc_s = ms_since(t0);
 
         oxadel::simd::set_avx2_override(-1);
@@ -98,7 +101,8 @@ static void test_color_parity() {
         oxadel::color::rgb_to_ycocg_r(rgb.data(), n, channels, y_v.data(), co_v.data(), cg_v.data(),
                                       channels == 4 ? a_v.data() : nullptr);
         oxadel::color::ycocg_r_to_rgb(y_v.data(), co_v.data(), cg_v.data(),
-                                      channels == 4 ? a_v.data() : nullptr, n, channels, out_v.data());
+                                      channels == 4 ? a_v.data() : nullptr, n, channels,
+                                      out_v.data());
         double t_yc_v = ms_since(t1);
 
         CHECK(y_s == y_v && co_s == co_v && cg_s == cg_v, "rgb_to_ycocg_r bit-identical");
@@ -106,29 +110,35 @@ static void test_color_parity() {
         CHECK(out_s == out_v && out_v == rgb, "ycocg_r_to_rgb bit-identical & reversible");
 
         // 2. Fused RGB -> YCbCr 4:2:0 f32
-        std::vector<float> yf_s(n), cbf_s(static_cast<size_t>(cw) * ch), crf_s(static_cast<size_t>(cw) * ch);
-        std::vector<float> yf_v(n), cbf_v(static_cast<size_t>(cw) * ch), crf_v(static_cast<size_t>(cw) * ch);
+        std::vector<float> yf_s(n), cbf_s(static_cast<size_t>(cw) * ch),
+            crf_s(static_cast<size_t>(cw) * ch);
+        std::vector<float> yf_v(n), cbf_v(static_cast<size_t>(cw) * ch),
+            crf_v(static_cast<size_t>(cw) * ch);
 
         oxadel::simd::set_avx2_override(0);
         t0 = std::chrono::steady_clock::now();
-        oxadel::color::rgb_to_ycbcr420_f32(rgb.data(), w, h, static_cast<size_t>(w) * channels, channels,
-                                           yf_s.data(), cbf_s.data(), crf_s.data(),
+        oxadel::color::rgb_to_ycbcr420_f32(rgb.data(), w, h, static_cast<size_t>(w) * channels,
+                                           channels, yf_s.data(), cbf_s.data(), crf_s.data(),
                                            channels == 4 ? a_s.data() : nullptr);
         double t_420f_s = ms_since(t0);
 
         oxadel::simd::set_avx2_override(-1);
         t1 = std::chrono::steady_clock::now();
-        oxadel::color::rgb_to_ycbcr420_f32(rgb.data(), w, h, static_cast<size_t>(w) * channels, channels,
-                                           yf_v.data(), cbf_v.data(), crf_v.data(),
+        oxadel::color::rgb_to_ycbcr420_f32(rgb.data(), w, h, static_cast<size_t>(w) * channels,
+                                           channels, yf_v.data(), cbf_v.data(), crf_v.data(),
                                            channels == 4 ? a_v.data() : nullptr);
         double t_420f_v = ms_since(t1);
 
-        CHECK(std::memcmp(yf_s.data(), yf_v.data(), yf_s.size() * sizeof(float)) == 0, "rgb_to_ycbcr420_f32 Y exact");
-        CHECK(std::memcmp(cbf_s.data(), cbf_v.data(), cbf_s.size() * sizeof(float)) == 0, "rgb_to_ycbcr420_f32 Cb exact");
-        CHECK(std::memcmp(crf_s.data(), crf_v.data(), crf_s.size() * sizeof(float)) == 0, "rgb_to_ycbcr420_f32 Cr exact");
+        CHECK(std::memcmp(yf_s.data(), yf_v.data(), yf_s.size() * sizeof(float)) == 0,
+              "rgb_to_ycbcr420_f32 Y exact");
+        CHECK(std::memcmp(cbf_s.data(), cbf_v.data(), cbf_s.size() * sizeof(float)) == 0,
+              "rgb_to_ycbcr420_f32 Cb exact");
+        CHECK(std::memcmp(crf_s.data(), crf_v.data(), crf_s.size() * sizeof(float)) == 0,
+              "rgb_to_ycbcr420_f32 Cr exact");
 
         // 3. YCbCr 4:2:0 -> RGB/RGBA upsample
-        std::vector<uint8_t> y8(n), cb8(static_cast<size_t>(cw) * ch), cr8(static_cast<size_t>(cw) * ch);
+        std::vector<uint8_t> y8(n), cb8(static_cast<size_t>(cw) * ch),
+            cr8(static_cast<size_t>(cw) * ch);
         for (size_t i = 0; i < n; ++i) y8[i] = static_cast<uint8_t>((i * 17u) & 255u);
         for (size_t i = 0; i < cb8.size(); ++i) {
             cb8[i] = static_cast<uint8_t>((i * 31u + 64u) & 255u);
@@ -138,21 +148,24 @@ static void test_color_parity() {
         oxadel::simd::set_avx2_override(0);
         t0 = std::chrono::steady_clock::now();
         oxadel::color::ycbcr420_to_rgb(y8.data(), cb8.data(), cr8.data(),
-                                       channels == 4 ? a_s.data() : nullptr,
-                                       w, h, channels, out_s.data(), static_cast<size_t>(w) * channels);
+                                       channels == 4 ? a_s.data() : nullptr, w, h, channels,
+                                       out_s.data(), static_cast<size_t>(w) * channels);
         double t_420i_s = ms_since(t0);
 
         oxadel::simd::set_avx2_override(-1);
         t1 = std::chrono::steady_clock::now();
         oxadel::color::ycbcr420_to_rgb(y8.data(), cb8.data(), cr8.data(),
-                                       channels == 4 ? a_v.data() : nullptr,
-                                       w, h, channels, out_v.data(), static_cast<size_t>(w) * channels);
+                                       channels == 4 ? a_v.data() : nullptr, w, h, channels,
+                                       out_v.data(), static_cast<size_t>(w) * channels);
         double t_420i_v = ms_since(t1);
 
         CHECK(out_s == out_v, "ycbcr420_to_rgb bit-identical");
 
-        std::printf("  [PASS] color_parity ch=%u (ycocg: %.2f->%.2fms | 420fwd: %.2f->%.2fms | 420inv: %.2f->%.2fms)\n",
-                    static_cast<unsigned>(channels), t_yc_s, t_yc_v, t_420f_s, t_420f_v, t_420i_s, t_420i_v);
+        std::printf(
+            "  [PASS] color_parity ch=%u (ycocg: %.2f->%.2fms | 420fwd: %.2f->%.2fms | 420inv: "
+            "%.2f->%.2fms)\n",
+            static_cast<unsigned>(channels), t_yc_s, t_yc_v, t_420f_s, t_420f_v, t_420i_s,
+            t_420i_v);
     }
 }
 
@@ -176,8 +189,8 @@ static void test_antirot_gf256_parity() {
     double tv = ms_since(t1);
 
     CHECK(p_scalar == p_simd, "anti-rot GF(2^8) parity block AVX2 bit-identical to scalar");
-    std::printf("  [PASS] antirot_gf256_parity (640KB: scalar=%.2fms, avx2=%.2fms, %.2fx)\n",
-                ts, tv, ts / std::max(0.01, tv));
+    std::printf("  [PASS] antirot_gf256_parity (640KB: scalar=%.2fms, avx2=%.2fms, %.2fx)\n", ts,
+                tv, ts / std::max(0.01, tv));
 }
 
 static void test_epf_parity() {
@@ -208,12 +221,13 @@ static void test_epf_parity() {
 
     CHECK(img_v != base, "EPF actually modified pixels at quality=50");
     CHECK(img_s == img_v, "EPF RGB AVX2 bit-identical to SSE2/scalar");
-    std::printf("  [PASS] epf_rgb_parity (515x387: sse2=%.2fms, avx2=%.2fms, %.2fx)\n",
-                ts, tv, ts / std::max(0.01, tv));
+    std::printf("  [PASS] epf_rgb_parity (515x387: sse2=%.2fms, avx2=%.2fms, %.2fx)\n", ts, tv,
+                ts / std::max(0.01, tv));
 }
 
 int main() {
-    std::printf("Running Oxadel SIMD Parity Suite (has_avx2=%d)...\n", oxadel::simd::has_avx2() ? 1 : 0);
+    std::printf("Running Oxadel SIMD Parity Suite (has_avx2=%d)...\n",
+                oxadel::simd::has_avx2() ? 1 : 0);
     test_wavelet_f32_parity();
     test_color_parity();
     test_antirot_gf256_parity();

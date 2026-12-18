@@ -12,11 +12,11 @@
 #ifndef OXADEL_ENTROPY_HPP
 #define OXADEL_ENTROPY_HPP
 
-#include "oxadel_wavelet.hpp"
-
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+
+#include "oxadel_wavelet.hpp"
 
 namespace oxadel::entropy {
 
@@ -33,8 +33,7 @@ struct Token {
 // 1. Subband Tokenizer (accumulates per-context symbol counts and total extra bits)
 void tokenize_channel_subbands(const int32_t* coefs,
                                const std::vector<oxadel::wavelet::SubbandRect>& bands,
-                               uint8_t channel_index,
-                               std::vector<Token>& out_tokens,
+                               uint8_t channel_index, std::vector<Token>& out_tokens,
                                uint32_t counts[kNumContexts][kAlphabetSize],
                                uint64_t& out_extra_bits);
 
@@ -48,7 +47,8 @@ double estimate_codebook_bytes(const uint32_t counts[kNumContexts][kAlphabetSize
 struct EncodedCodebook {
     uint16_t start[kNumContexts][kAlphabetSize];
     uint16_t freq[kNumContexts][kAlphabetSize];
-    uint64_t rcp[kNumContexts][kAlphabetSize]; // Precomputed 44-bit reciprocal for division-free rANS
+    uint64_t rcp[kNumContexts]
+                [kAlphabetSize];  // Precomputed 44-bit reciprocal for division-free rANS
 };
 
 struct DecodedCodebook {
@@ -63,12 +63,11 @@ bool compile_encoded_codebook(const uint8_t* data, size_t size, EncodedCodebook&
 bool compile_decoded_codebook(const uint8_t* data, size_t size, DecodedCodebook& out);
 
 // 4. Token Encoder (rANS backwards pass using shared or local codebook)
-std::vector<uint8_t> encode_tokens(
-    const std::vector<Token>& all_tokens,
-    const uint32_t local_counts[kNumContexts][kAlphabetSize],
-    uint8_t num_channels,
-    const std::vector<uint8_t>* shared_codebook = nullptr,
-    const EncodedCodebook* precompiled = nullptr);
+std::vector<uint8_t> encode_tokens(const std::vector<Token>& all_tokens,
+                                   const uint32_t local_counts[kNumContexts][kAlphabetSize],
+                                   uint8_t num_channels,
+                                   const std::vector<uint8_t>* shared_codebook = nullptr,
+                                   const EncodedCodebook* precompiled = nullptr);
 
 // 5. Consolidated Wavelet Tile Compressor & Streaming Causal Decompressor
 std::vector<uint8_t> encode_wavelet_planes(
@@ -83,6 +82,6 @@ bool decode_wavelet_planes(
     const std::vector<uint8_t>* shared_codebook = nullptr,
     const DecodedCodebook* precompiled = nullptr);
 
-} // namespace oxadel::entropy
+}  // namespace oxadel::entropy
 
-#endif // OXADEL_ENTROPY_HPP
+#endif  // OXADEL_ENTROPY_HPP

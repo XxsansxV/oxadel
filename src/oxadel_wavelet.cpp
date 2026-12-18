@@ -3,12 +3,13 @@
  */
 
 #include "oxadel_wavelet.hpp"
-#include "oxadel_simd_avx2.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+
+#include "oxadel_simd_avx2.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -21,11 +22,11 @@ namespace {
 
 // Exact IEEE-754 unitary CDF 9/7 lifting constants (Daubechies-Sweldens 1998)
 constexpr float kAlphaF = -1.586134342059924f;
-constexpr float kBetaF  = -0.052980118572961f;
-constexpr float kGammaF =  0.882911075530934f;
-constexpr float kDeltaF =  0.443506852043971f;
-constexpr float kKF     =  1.1496043988602418f;
-constexpr float kIKF    =  0.8698644516247808f;
+constexpr float kBetaF = -0.052980118572961f;
+constexpr float kGammaF = 0.882911075530934f;
+constexpr float kDeltaF = 0.443506852043971f;
+constexpr float kKF = 1.1496043988602418f;
+constexpr float kIKF = 0.8698644516247808f;
 
 // ----------------------------------------------------------------------------
 // 1D CDF 5/3 Lifting (Reversible Integer Lossless)
@@ -34,10 +35,10 @@ constexpr float kIKF    =  0.8698644516247808f;
 void lift53_forward_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* scratch_d) {
     if (len <= 1) return;
     const size_t n_even = (len + 1) / 2;
-    const size_t n_odd  = len / 2;
+    const size_t n_odd = len / 2;
 
     for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[2 * n];
-    for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[2 * n + 1];
+    for (size_t n = 0; n < n_odd; ++n) scratch_d[n] = line[2 * n + 1];
 
     // Predict: d[n] -= (s[n] + s[n+1]) >> 1
     for (size_t n = 0; n < n_odd; ++n) {
@@ -50,27 +51,29 @@ void lift53_forward_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* s
     for (size_t n = 0; n < n_even; ++n) {
         const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
         const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) + ((d0 + d1 + 2) >> 2));
+        scratch_s[n] =
+            static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) + ((d0 + d1 + 2) >> 2));
     }
 
     // Pack: low subband first, then high subband
     for (size_t n = 0; n < n_even; ++n) line[n] = scratch_s[n];
-    for (size_t n = 0; n < n_odd; ++n)  line[n_even + n] = scratch_d[n];
+    for (size_t n = 0; n < n_odd; ++n) line[n_even + n] = scratch_d[n];
 }
 
 void lift53_inverse_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* scratch_d) {
     if (len <= 1) return;
     const size_t n_even = (len + 1) / 2;
-    const size_t n_odd  = len / 2;
+    const size_t n_odd = len / 2;
 
     for (size_t n = 0; n < n_even; ++n) scratch_s[n] = line[n];
-    for (size_t n = 0; n < n_odd; ++n)  scratch_d[n] = line[n_even + n];
+    for (size_t n = 0; n < n_odd; ++n) scratch_d[n] = line[n_even + n];
 
     // Inv Update: s[n] -= (d[n-1] + d[n] + 2) >> 2
     for (size_t n = 0; n < n_even; ++n) {
         const int64_t d0 = (n > 0) ? scratch_d[n - 1] : scratch_d[0];
         const int64_t d1 = (n < n_odd) ? scratch_d[n] : (n_odd > 0 ? scratch_d[n_odd - 1] : 0);
-        scratch_s[n] = static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) - ((d0 + d1 + 2) >> 2));
+        scratch_s[n] =
+            static_cast<int32_t>(static_cast<int64_t>(scratch_s[n]) - ((d0 + d1 + 2) >> 2));
     }
 
     // Inv Predict: d[n] += (s[n] + s[n+1]) >> 1
@@ -82,7 +85,7 @@ void lift53_inverse_1d(int32_t* line, size_t len, int32_t* scratch_s, int32_t* s
 
     // Recombine into original line
     for (size_t n = 0; n < n_even; ++n) line[2 * n] = scratch_s[n];
-    for (size_t n = 0; n < n_odd; ++n)  line[2 * n + 1] = scratch_d[n];
+    for (size_t n = 0; n < n_odd; ++n) line[2 * n + 1] = scratch_d[n];
 }
 
 // ----------------------------------------------------------------------------
@@ -98,7 +101,7 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     }
 #endif
     const size_t n_even = (len + 1) / 2;
-    const size_t n_odd  = len / 2;
+    const size_t n_odd = len / 2;
 
     size_t n = 0;
 #if defined(OXADEL_NEON)
@@ -109,7 +112,7 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     }
 #endif
     for (size_t i = n; i < n_even; ++i) scratch_s[i] = line[2 * i];
-    for (size_t i = n; i < n_odd; ++i)  scratch_d[i] = line[2 * i + 1];
+    for (size_t i = n; i < n_odd; ++i) scratch_d[i] = line[2 * i + 1];
 
     auto pred_1d = [&](float coeff) {
         const size_t limit = (n_even > 0) ? std::min(n_even - 1, n_odd) : 0;
@@ -117,7 +120,7 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
         for (; i + 4 <= limit; i += 4) {
-            const float32x4_t d  = vld1q_f32(scratch_d + i);
+            const float32x4_t d = vld1q_f32(scratch_d + i);
             const float32x4_t s0 = vld1q_f32(scratch_s + i);
             const float32x4_t s1 = vld1q_f32(scratch_s + i + 1);
             vst1q_f32(scratch_d + i, vaddq_f32(d, vmulq_f32(vc, vaddq_f32(s0, s1))));
@@ -138,7 +141,7 @@ void lift97_forward_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
         for (; i + 4 <= n_odd; i += 4) {
-            const float32x4_t s  = vld1q_f32(scratch_s + i);
+            const float32x4_t s = vld1q_f32(scratch_s + i);
             const float32x4_t d0 = vld1q_f32(scratch_d + i - 1);
             const float32x4_t d1 = vld1q_f32(scratch_d + i);
             vst1q_f32(scratch_s + i, vaddq_f32(s, vmulq_f32(vc, vaddq_f32(d0, d1))));
@@ -187,7 +190,7 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     }
 #endif
     const size_t n_even = (len + 1) / 2;
-    const size_t n_odd  = len / 2;
+    const size_t n_odd = len / 2;
 
     // 1. Unscale
     size_t i = 0;
@@ -215,7 +218,7 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
         for (; j + 4 <= n_odd; j += 4) {
-            const float32x4_t s  = vld1q_f32(scratch_s + j);
+            const float32x4_t s = vld1q_f32(scratch_s + j);
             const float32x4_t d0 = vld1q_f32(scratch_d + j - 1);
             const float32x4_t d1 = vld1q_f32(scratch_d + j);
             vst1q_f32(scratch_s + j, vsubq_f32(s, vmulq_f32(vc, vaddq_f32(d0, d1))));
@@ -235,7 +238,7 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
         for (; j + 4 <= limit; j += 4) {
-            const float32x4_t d  = vld1q_f32(scratch_d + j);
+            const float32x4_t d = vld1q_f32(scratch_d + j);
             const float32x4_t s0 = vld1q_f32(scratch_s + j);
             const float32x4_t s1 = vld1q_f32(scratch_s + j + 1);
             vst1q_f32(scratch_d + j, vsubq_f32(d, vmulq_f32(vc, vaddq_f32(s0, s1))));
@@ -266,10 +269,11 @@ void lift97_inverse_1d_f32(float* line, size_t len, float* scratch_s, float* scr
     }
 #endif
     for (size_t j = n; j < n_even; ++j) line[2 * j] = scratch_s[j];
-    for (size_t j = n; j < n_odd; ++j)  line[2 * j + 1] = scratch_d[j];
+    for (size_t j = n; j < n_odd; ++j) line[2 * j + 1] = scratch_d[j];
 }
 
-// 8-column SIMD-friendly vertical CDF 9/7 lifting (explicit NEON on AArch64; auto-vectorizes on AVX2/SSE)
+// 8-column SIMD-friendly vertical CDF 9/7 lifting (explicit NEON on AArch64; auto-vectorizes on
+// AVX2/SSE)
 void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint32_t x0,
                              float* scratch_s8, float* scratch_d8) {
     if (cur_h <= 1) return;
@@ -280,20 +284,24 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     }
 #endif
     const size_t n_even = (cur_h + 1) / 2;
-    const size_t n_odd  = cur_h / 2;
+    const size_t n_odd = cur_h / 2;
 
     for (size_t n = 0; n < n_even; ++n) {
-        std::memcpy(scratch_s8 + n * 8, coefs + static_cast<size_t>(2 * n) * width + x0, 8 * sizeof(float));
+        std::memcpy(scratch_s8 + n * 8, coefs + static_cast<size_t>(2 * n) * width + x0,
+                    8 * sizeof(float));
     }
     for (size_t n = 0; n < n_odd; ++n) {
-        std::memcpy(scratch_d8 + n * 8, coefs + static_cast<size_t>(2 * n + 1) * width + x0, 8 * sizeof(float));
+        std::memcpy(scratch_d8 + n * 8, coefs + static_cast<size_t>(2 * n + 1) * width + x0,
+                    8 * sizeof(float));
     }
 
     auto add_mul_pair8 = [](float* dst, const float* a, const float* b, float coeff) {
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
-        vst1q_f32(dst,     vaddq_f32(vld1q_f32(dst),     vmulq_f32(vc, vaddq_f32(vld1q_f32(a),     vld1q_f32(b)))));
-        vst1q_f32(dst + 4, vaddq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
+        vst1q_f32(dst,
+                  vaddq_f32(vld1q_f32(dst), vmulq_f32(vc, vaddq_f32(vld1q_f32(a), vld1q_f32(b)))));
+        vst1q_f32(dst + 4, vaddq_f32(vld1q_f32(dst + 4),
+                                     vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
 #else
         for (int k = 0; k < 8; ++k) dst[k] += coeff * (a[k] + b[k]);
 #endif
@@ -301,7 +309,7 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     auto add_mul_single8 = [](float* dst, const float* a, float coeff) {
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
-        vst1q_f32(dst,     vaddq_f32(vld1q_f32(dst),     vmulq_f32(vc, vld1q_f32(a))));
+        vst1q_f32(dst, vaddq_f32(vld1q_f32(dst), vmulq_f32(vc, vld1q_f32(a))));
         vst1q_f32(dst + 4, vaddq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vld1q_f32(a + 4))));
 #else
         for (int k = 0; k < 8; ++k) dst[k] += coeff * a[k];
@@ -313,7 +321,8 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
             add_mul_pair8(scratch_d8 + n * 8, scratch_s8 + n * 8, scratch_s8 + (n + 1) * 8, coeff);
         }
         if (n_odd > 0 && n_odd == n_even) {
-            add_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8, 2.0f * coeff);
+            add_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8,
+                            2.0f * coeff);
         }
     };
 
@@ -340,13 +349,13 @@ void lift97_forward_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     for (size_t n = 0; n < n_even; ++n) {
         float* dst = coefs + static_cast<size_t>(n) * width + x0;
         const float* s = scratch_s8 + n * 8;
-        vst1q_f32(dst,     vmulq_f32(vld1q_f32(s),     vk));
+        vst1q_f32(dst, vmulq_f32(vld1q_f32(s), vk));
         vst1q_f32(dst + 4, vmulq_f32(vld1q_f32(s + 4), vk));
     }
     for (size_t n = 0; n < n_odd; ++n) {
         float* dst = coefs + static_cast<size_t>(n_even + n) * width + x0;
         const float* d = scratch_d8 + n * 8;
-        vst1q_f32(dst,     vmulq_f32(vld1q_f32(d),     vik));
+        vst1q_f32(dst, vmulq_f32(vld1q_f32(d), vik));
         vst1q_f32(dst + 4, vmulq_f32(vld1q_f32(d + 4), vik));
     }
 #else
@@ -373,7 +382,7 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     }
 #endif
     const size_t n_even = (cur_h + 1) / 2;
-    const size_t n_odd  = cur_h / 2;
+    const size_t n_odd = cur_h / 2;
 
 #if defined(OXADEL_NEON)
     const float32x4_t vik = vdupq_n_f32(kIKF);
@@ -381,13 +390,13 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     for (size_t n = 0; n < n_even; ++n) {
         const float* src = coefs + static_cast<size_t>(n) * width + x0;
         float* s = scratch_s8 + n * 8;
-        vst1q_f32(s,     vmulq_f32(vld1q_f32(src),     vik));
+        vst1q_f32(s, vmulq_f32(vld1q_f32(src), vik));
         vst1q_f32(s + 4, vmulq_f32(vld1q_f32(src + 4), vik));
     }
     for (size_t n = 0; n < n_odd; ++n) {
         const float* src = coefs + static_cast<size_t>(n_even + n) * width + x0;
         float* d = scratch_d8 + n * 8;
-        vst1q_f32(d,     vmulq_f32(vld1q_f32(src),     vk));
+        vst1q_f32(d, vmulq_f32(vld1q_f32(src), vk));
         vst1q_f32(d + 4, vmulq_f32(vld1q_f32(src + 4), vk));
     }
 #else
@@ -406,8 +415,10 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     auto sub_mul_pair8 = [](float* dst, const float* a, const float* b, float coeff) {
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
-        vst1q_f32(dst,     vsubq_f32(vld1q_f32(dst),     vmulq_f32(vc, vaddq_f32(vld1q_f32(a),     vld1q_f32(b)))));
-        vst1q_f32(dst + 4, vsubq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
+        vst1q_f32(dst,
+                  vsubq_f32(vld1q_f32(dst), vmulq_f32(vc, vaddq_f32(vld1q_f32(a), vld1q_f32(b)))));
+        vst1q_f32(dst + 4, vsubq_f32(vld1q_f32(dst + 4),
+                                     vmulq_f32(vc, vaddq_f32(vld1q_f32(a + 4), vld1q_f32(b + 4)))));
 #else
         for (int k = 0; k < 8; ++k) dst[k] -= coeff * (a[k] + b[k]);
 #endif
@@ -415,7 +426,7 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     auto sub_mul_single8 = [](float* dst, const float* a, float coeff) {
 #if defined(OXADEL_NEON)
         const float32x4_t vc = vdupq_n_f32(coeff);
-        vst1q_f32(dst,     vsubq_f32(vld1q_f32(dst),     vmulq_f32(vc, vld1q_f32(a))));
+        vst1q_f32(dst, vsubq_f32(vld1q_f32(dst), vmulq_f32(vc, vld1q_f32(a))));
         vst1q_f32(dst + 4, vsubq_f32(vld1q_f32(dst + 4), vmulq_f32(vc, vld1q_f32(a + 4))));
 #else
         for (int k = 0; k < 8; ++k) dst[k] -= coeff * a[k];
@@ -439,7 +450,8 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
             sub_mul_pair8(scratch_d8 + n * 8, scratch_s8 + n * 8, scratch_s8 + (n + 1) * 8, coeff);
         }
         if (n_odd > 0 && n_odd == n_even) {
-            sub_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8, 2.0f * coeff);
+            sub_mul_single8(scratch_d8 + (n_odd - 1) * 8, scratch_s8 + (n_even - 1) * 8,
+                            2.0f * coeff);
         }
     };
 
@@ -449,20 +461,23 @@ void lift97_inverse_8col_f32(float* coefs, uint32_t width, uint32_t cur_h, uint3
     inv_pred(kAlphaF);
 
     for (size_t n = 0; n < n_even; ++n) {
-        std::memcpy(coefs + static_cast<size_t>(2 * n) * width + x0, scratch_s8 + n * 8, 8 * sizeof(float));
+        std::memcpy(coefs + static_cast<size_t>(2 * n) * width + x0, scratch_s8 + n * 8,
+                    8 * sizeof(float));
     }
     for (size_t n = 0; n < n_odd; ++n) {
-        std::memcpy(coefs + static_cast<size_t>(2 * n + 1) * width + x0, scratch_d8 + n * 8, 8 * sizeof(float));
+        std::memcpy(coefs + static_cast<size_t>(2 * n + 1) * width + x0, scratch_d8 + n * 8,
+                    8 * sizeof(float));
     }
 }
 
-} // namespace
+}  // namespace
 
 // ============================================================================
 // High-Precision Float 2D CDF 9/7 Wavelet Transforms
 // ============================================================================
 
-std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t height, unsigned levels) {
+std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t height,
+                                  unsigned levels) {
     if (!input || !width || !height) return {};
 
     const size_t total_pixels = static_cast<size_t>(width) * height;
@@ -522,8 +537,8 @@ std::vector<float> forward_2d_f32(const float* input, uint32_t width, uint32_t h
     return coefs;
 }
 
-void inverse_2d_f32(const float* coefficients, uint32_t width, uint32_t height,
-                    float* output, unsigned levels) {
+void inverse_2d_f32(const float* coefficients, uint32_t width, uint32_t height, float* output,
+                    unsigned levels) {
     if (!coefficients || !output || !width || !height) return;
 
     const size_t total_pixels = static_cast<size_t>(width) * height;
@@ -611,7 +626,8 @@ std::vector<int32_t> forward_2d(const int16_t* input, uint32_t width, uint32_t h
         for (size_t i = 0; i < total_pixels; ++i) fin[i] = static_cast<float>(input[i]);
         auto fcoefs = forward_2d_f32(fin.data(), width, height, levels);
         std::vector<int32_t> out(total_pixels);
-        for (size_t i = 0; i < total_pixels; ++i) out[i] = static_cast<int32_t>(std::lround(fcoefs[i]));
+        for (size_t i = 0; i < total_pixels; ++i)
+            out[i] = static_cast<int32_t>(std::lround(fcoefs[i]));
         return out;
     }
 
@@ -669,8 +685,8 @@ std::vector<int32_t> forward_2d(const int16_t* input, uint32_t width, uint32_t h
     return coefs;
 }
 
-void inverse_2d(const int32_t* coefficients, uint32_t width, uint32_t height,
-                bool reversible, int16_t* output, unsigned levels) {
+void inverse_2d(const int32_t* coefficients, uint32_t width, uint32_t height, bool reversible,
+                int16_t* output, unsigned levels) {
     if (!coefficients || !output || !width || !height) return;
     const size_t total_pixels = static_cast<size_t>(width) * height;
 
@@ -679,7 +695,8 @@ void inverse_2d(const int32_t* coefficients, uint32_t width, uint32_t height,
         for (size_t i = 0; i < total_pixels; ++i) fin[i] = static_cast<float>(coefficients[i]);
         inverse_2d_f32(fin.data(), width, height, fout.data(), levels);
         for (size_t i = 0; i < total_pixels; ++i) {
-            output[i] = static_cast<int16_t>(std::clamp<long>(std::lround(fout[i]), -32768L, 32767L));
+            output[i] =
+                static_cast<int16_t>(std::clamp<long>(std::lround(fout[i]), -32768L, 32767L));
         }
         return;
     }
@@ -773,20 +790,21 @@ std::vector<SubbandRect> compute_subband_layout(uint32_t width, uint32_t height,
     bands.push_back({0, 0, 0, lw[levels], lh[levels], width, static_cast<uint8_t>(levels), 0});
 
     for (int lvl = static_cast<int>(levels); lvl >= 1; --lvl) {
-        const uint32_t w_low  = lw[lvl];
-        const uint32_t h_low  = lh[lvl];
+        const uint32_t w_low = lw[lvl];
+        const uint32_t h_low = lh[lvl];
         const uint32_t w_high = lw[lvl - 1] - w_low;
         const uint32_t h_high = lh[lvl - 1] - h_low;
 
-        bands.push_back({0, w_low, 0,     w_high, h_low,  width, static_cast<uint8_t>(lvl), 1});
-        bands.push_back({0, 0,     h_low, w_low,  h_high, width, static_cast<uint8_t>(lvl), 2});
+        bands.push_back({0, w_low, 0, w_high, h_low, width, static_cast<uint8_t>(lvl), 1});
+        bands.push_back({0, 0, h_low, w_low, h_high, width, static_cast<uint8_t>(lvl), 2});
         bands.push_back({0, w_low, h_low, w_high, h_high, width, static_cast<uint8_t>(lvl), 3});
     }
 
     return bands;
 }
 
-float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma, bool is_subsampled) {
+float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma,
+                          bool is_subsampled) {
     if (quality >= 100) return 1.0f;
 
     // Smooth, strictly monotonic continuous quantization step from Q1..Q97
@@ -807,9 +825,8 @@ float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma,
     static constexpr double kLevelCsf[6] = {1.00, 1.04, 0.92, 0.80, 0.72, 0.68};
     const int lv = std::clamp<int>(b.level, 1, 5);
     const double csf_scale = 1.0 + (kLevelCsf[lv] - 1.0) * (1.0 - high_q_blend);
-    const double orient_mult = (b.orientation == 3)
-        ? (1.0 + (b.level == 1 ? 0.24 : 0.14) * (1.0 - high_q_blend))
-        : 1.0;
+    const double orient_mult =
+        (b.orientation == 3) ? (1.0 + (b.level == 1 ? 0.24 : 0.14) * (1.0 - high_q_blend)) : 1.0;
     double mult = csf_scale * orient_mult;
 
     if (is_chroma) {
@@ -827,7 +844,8 @@ float compute_step_size_f(const SubbandRect& b, uint8_t quality, bool is_chroma,
 }
 
 int32_t compute_step_size(const SubbandRect& b, uint8_t quality, bool is_chroma) {
-    return std::max(1, static_cast<int32_t>(std::lround(compute_step_size_f(b, quality, is_chroma, false))));
+    return std::max(
+        1, static_cast<int32_t>(std::lround(compute_step_size_f(b, quality, is_chroma, false))));
 }
 
 namespace {
@@ -836,10 +854,9 @@ namespace {
 // derived strictly from already-dequantized parent subbands at (target_level + 1)
 // (bit-identical on encode & decode, zero signaling overhead).
 void build_causal_mask_map(const float* deq_coefs, const std::vector<SubbandRect>& bands,
-                           uint8_t parent_level, uint8_t quality,
-                           float smooth_boost, float tex_atten,
-                           std::vector<float>& out_mask,
-                           uint32_t& out_mw, uint32_t& out_mh) {
+                           uint8_t parent_level, uint8_t quality, float smooth_boost,
+                           float tex_atten, std::vector<float>& out_mask, uint32_t& out_mw,
+                           uint32_t& out_mh) {
     out_mask.clear();
     out_mw = 0;
     out_mh = 0;
@@ -850,11 +867,15 @@ void build_causal_mask_map(const float* deq_coefs, const std::vector<SubbandRect
     const SubbandRect* lhp = nullptr;
     const SubbandRect* hhp = nullptr;
     for (const auto& b : bands) {
-        if (b.orientation == 0) ll_band = &b;
+        if (b.orientation == 0)
+            ll_band = &b;
         else if (b.level == parent_level) {
-            if (b.orientation == 1) hlp = &b;
-            else if (b.orientation == 2) lhp = &b;
-            else if (b.orientation == 3) hhp = &b;
+            if (b.orientation == 1)
+                hlp = &b;
+            else if (b.orientation == 2)
+                lhp = &b;
+            else if (b.orientation == 3)
+                hhp = &b;
         }
     }
     if (!hlp || !lhp || !hhp || hlp->w == 0 || hlp->h == 0) return;
@@ -864,25 +885,28 @@ void build_causal_mask_map(const float* deq_coefs, const std::vector<SubbandRect
     if (mw == 0 || mh == 0) return;
 
     const float strength = std::min(1.0f, (88.0f - static_cast<float>(quality)) / 42.0f);
-    const float ll_inv_gain = (ll_band && ll_band->level < 16)
-        ? (1.0f / static_cast<float>(1u << ll_band->level))
-        : 0.0f;
+    const float ll_inv_gain =
+        (ll_band && ll_band->level < 16) ? (1.0f / static_cast<float>(1u << ll_band->level)) : 0.0f;
     const uint32_t ll_shift = (ll_band && ll_band->level >= parent_level)
-        ? static_cast<uint32_t>(ll_band->level - parent_level)
-        : 0u;
+                                  ? static_cast<uint32_t>(ll_band->level - parent_level)
+                                  : 0u;
 
     out_mw = mw;
     out_mh = mh;
     out_mask.resize(static_cast<size_t>(mw) * mh);
 
     for (uint32_t py = 0; py < mh; ++py) {
-        const float* r_hl = deq_coefs + static_cast<size_t>(hlp->y + py) * hlp->total_stride + hlp->x;
-        const float* r_lh = deq_coefs + static_cast<size_t>(lhp->y + py) * lhp->total_stride + lhp->x;
-        const float* r_hh = deq_coefs + static_cast<size_t>(hhp->y + py) * hhp->total_stride + hhp->x;
+        const float* r_hl =
+            deq_coefs + static_cast<size_t>(hlp->y + py) * hlp->total_stride + hlp->x;
+        const float* r_lh =
+            deq_coefs + static_cast<size_t>(lhp->y + py) * lhp->total_stride + lhp->x;
+        const float* r_hh =
+            deq_coefs + static_cast<size_t>(hhp->y + py) * hhp->total_stride + hhp->x;
         const float* r_ll = nullptr;
         if (ll_band && ll_band->w > 0 && ll_band->h > 0) {
             const uint32_t ly = std::min(py >> ll_shift, ll_band->h - 1u);
-            r_ll = deq_coefs + static_cast<size_t>(ll_band->y + ly) * ll_band->total_stride + ll_band->x;
+            r_ll = deq_coefs + static_cast<size_t>(ll_band->y + ly) * ll_band->total_stride +
+                   ll_band->x;
         }
         float* mrow = out_mask.data() + static_cast<size_t>(py) * mw;
         for (uint32_t px = 0; px < mw; ++px) {
@@ -908,8 +932,8 @@ void build_causal_mask_map(const float* deq_coefs, const std::vector<SubbandRect
     }
 }
 
-inline void rdoq_scan_coords(uint8_t orientation, uint32_t bw, uint32_t bh,
-                             uint32_t idx, uint32_t& lx, uint32_t& ly) {
+inline void rdoq_scan_coords(uint8_t orientation, uint32_t bw, uint32_t bh, uint32_t idx,
+                             uint32_t& lx, uint32_t& ly) {
     if (orientation == 1) {
         lx = idx / bh;
         ly = idx % bh;
@@ -922,15 +946,15 @@ inline void rdoq_scan_coords(uint8_t orientation, uint32_t bw, uint32_t bh,
 // Incremental bit cost estimate for hybrid-uint magnitude symbols (matches oxadel_entropy.cpp)
 inline float approx_mag_bits(int32_t mag) {
     static constexpr float kSmallBits[9] = {
-        0.50f, // 0
-        3.40f, // 1
-        4.60f, // 2
-        5.40f, // 3
-        6.00f, // 4
-        7.00f, // 5
-        7.00f, // 6
-        8.00f, // 7
-        8.00f  // 8
+        0.50f,  // 0
+        3.40f,  // 1
+        4.60f,  // 2
+        5.40f,  // 3
+        6.00f,  // 4
+        7.00f,  // 5
+        7.00f,  // 6
+        8.00f,  // 7
+        8.00f   // 8
     };
     if (mag <= 8) return kSmallBits[mag];
     if (mag <= 16) return 9.0f;
@@ -955,51 +979,79 @@ inline const SubbandRect* find_parent_band_rdoq(const std::vector<SubbandRect>& 
 inline float approx_sign_bits(int32_t vl, int32_t vu, uint8_t orientation, bool is_neg) {
     const int8_t sl = (vl > 0) ? 1 : ((vl < 0) ? -1 : 0);
     const int8_t su = (vu > 0) ? 1 : ((vu < 0) ? -1 : 0);
-    if (sl == 0 && su == 0) return 1.0f; // raw sign bit
+    if (sl == 0 && su == 0) return 1.0f;  // raw sign bit
 
     const int8_t actual = is_neg ? -1 : 1;
     int8_t pred = 1;
-    int strength = 0; // 0: raw, 1: conflict, 2: lp_only, 3: hp_only, 4: hp_agree
+    int strength = 0;  // 0: raw, 1: conflict, 2: lp_only, 3: hp_only, 4: hp_agree
     if (orientation == 1) {
         const int8_t hp = static_cast<int8_t>(-sl);
         const int8_t lp = su;
-        if (hp != 0 && lp == hp) { pred = hp; strength = 4; }
-        else if (hp != 0 && lp == 0) { pred = hp; strength = 3; }
-        else if (hp == 0 && lp != 0) { pred = lp; strength = 2; }
-        else { pred = hp; strength = 1; }
+        if (hp != 0 && lp == hp) {
+            pred = hp;
+            strength = 4;
+        } else if (hp != 0 && lp == 0) {
+            pred = hp;
+            strength = 3;
+        } else if (hp == 0 && lp != 0) {
+            pred = lp;
+            strength = 2;
+        } else {
+            pred = hp;
+            strength = 1;
+        }
     } else if (orientation == 2) {
         const int8_t hp = static_cast<int8_t>(-su);
         const int8_t lp = sl;
-        if (hp != 0 && lp == hp) { pred = hp; strength = 4; }
-        else if (hp != 0 && lp == 0) { pred = hp; strength = 3; }
-        else if (hp == 0 && lp != 0) { pred = lp; strength = 2; }
-        else { pred = hp; strength = 1; }
+        if (hp != 0 && lp == hp) {
+            pred = hp;
+            strength = 4;
+        } else if (hp != 0 && lp == 0) {
+            pred = hp;
+            strength = 3;
+        } else if (hp == 0 && lp != 0) {
+            pred = lp;
+            strength = 2;
+        } else {
+            pred = hp;
+            strength = 1;
+        }
     } else {
         const int8_t hp1 = static_cast<int8_t>(-sl);
         const int8_t hp2 = static_cast<int8_t>(-su);
-        if (hp1 != 0 && hp2 == hp1) { pred = hp1; strength = 4; }
-        else if (hp1 != 0 && hp2 == 0) { pred = hp1; strength = 3; }
-        else if (hp1 == 0 && hp2 != 0) { pred = hp2; strength = 3; }
-        else return 1.0f;
+        if (hp1 != 0 && hp2 == hp1) {
+            pred = hp1;
+            strength = 4;
+        } else if (hp1 != 0 && hp2 == 0) {
+            pred = hp1;
+            strength = 3;
+        } else if (hp1 == 0 && hp2 != 0) {
+            pred = hp2;
+            strength = 3;
+        } else
+            return 1.0f;
     }
 
     const bool match = (actual == pred);
     switch (strength) {
-        case 4: return match ? 0.12f : 3.60f; // ~92-96% accurate
-        case 3: return match ? 0.22f : 2.90f; // ~86-92% accurate
-        case 2: return match ? 0.50f : 1.75f; // ~70-78% accurate
-        default: return match ? 0.65f : 1.45f;
+        case 4:
+            return match ? 0.12f : 3.60f;  // ~92-96% accurate
+        case 3:
+            return match ? 0.22f : 2.90f;  // ~86-92% accurate
+        case 2:
+            return match ? 0.50f : 1.75f;  // ~70-78% accurate
+        default:
+            return match ? 0.65f : 1.45f;
     }
 }
 
 // Single-pass context-adaptive & sign-prediction-aware 4x4 RDOQ for a detail subband.
-// Uses causal quantized neighbors (left/up/parent) + sign predictor cost to match actual rANS bit cost.
-double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantized,
-                                 float* deq_buf, const SubbandRect& b,
-                                 const SubbandRect* parent,
-                                 float base_band_step,
-                                 const float* mask_map, uint32_t mask_w, uint32_t mask_h,
-                                 float c_lam) {
+// Uses causal quantized neighbors (left/up/parent) + sign predictor cost to match actual rANS bit
+// cost.
+double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantized, float* deq_buf,
+                                 const SubbandRect& b, const SubbandRect* parent,
+                                 float base_band_step, const float* mask_map, uint32_t mask_w,
+                                 uint32_t mask_h, float c_lam) {
     double band_sse = 0.0;
     const uint32_t nbx = (b.w + 3u) / 4u;
     const uint32_t nby = (b.h + 3u) / 4u;
@@ -1034,7 +1086,8 @@ double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantiz
                 if (mask_map) {
                     const uint32_t px = std::min(x >> 1, mask_w - 1u);
                     const uint32_t py = std::min(y >> 1, mask_h - 1u);
-                    lstep = std::max(1.35f, base_band_step * mask_map[static_cast<size_t>(py) * mask_w + px]);
+                    lstep = std::max(
+                        1.35f, base_band_step * mask_map[static_cast<size_t>(py) * mask_w + px]);
                 }
                 vals[idx] = v;
                 steps[idx] = lstep;
@@ -1045,13 +1098,15 @@ double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantiz
                 if (parent && parent->w > 0 && parent->h > 0) {
                     const uint32_t px = std::min(x >> 1, parent->w - 1u);
                     const uint32_t py = std::min(y >> 1, parent->h - 1u);
-                    if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)] != 0) {
+                    if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride +
+                                      (parent->x + px)] != 0) {
                         nb_nz = std::min<uint8_t>(2u, static_cast<uint8_t>(nb_nz + 1u));
                     }
                 }
 
                 const float sign_cost = approx_sign_bits(vl, vu, b.orientation, v < 0.0f);
-                const float mag1_delta = ((nb_nz == 0) ? 3.40f : ((nb_nz == 1) ? 1.55f : 0.75f)) + sign_cost;
+                const float mag1_delta =
+                    ((nb_nz == 0) ? 3.40f : ((nb_nz == 1) ? 1.55f : 0.75f)) + sign_cost;
                 mag1_bits[idx] = mag1_delta;
 
                 const float av = std::fabs(v);
@@ -1060,9 +1115,8 @@ double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantiz
                     const float e_keep = av - static_cast<float>(mag) * lstep;
                     const float e_drop = av - static_cast<float>(mag - 1) * lstep;
                     const float delta_d = e_drop * e_drop - e_keep * e_keep;
-                    const float delta_r = (mag == 1)
-                        ? mag1_delta
-                        : (approx_mag_bits(mag) - approx_mag_bits(mag - 1));
+                    const float delta_r =
+                        (mag == 1) ? mag1_delta : (approx_mag_bits(mag) - approx_mag_bits(mag - 1));
                     if (delta_d < c_lam * lstep * lstep * delta_r) {
                         --mag;
                     }
@@ -1080,7 +1134,8 @@ double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantiz
             if (parent && parent->w > 0 && parent->h > 0) {
                 const uint32_t px = std::min((bx * 4u) >> 1, parent->w - 1u);
                 const uint32_t py = std::min((by * 4u) >> 1, parent->h - 1u);
-                if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride + (parent->x + px)] != 0) {
+                if (out_quantized[static_cast<size_t>(parent->y + py) * parent->total_stride +
+                                  (parent->x + px)] != 0) {
                     nb_blk = std::min<uint8_t>(2u, static_cast<uint8_t>(nb_blk + 1u));
                 }
             }
@@ -1131,16 +1186,16 @@ double quantize_detail_band_rdoq(const float* coefficients, int32_t* out_quantiz
     return band_sse;
 }
 
-} // namespace
+}  // namespace
 
 double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
-                             const std::vector<SubbandRect>& bands,
-                             uint8_t quality, bool is_chroma, bool is_subsampled,
-                             float* out_dequantized) {
+                             const std::vector<SubbandRect>& bands, uint8_t quality, bool is_chroma,
+                             bool is_subsampled, float* out_dequantized) {
     if (!coefficients || !out_quantized) return 0.0;
     double total_sse = 0.0;
 
-    // Need a local dequantized buffer if visual masking is active on L1/L2 luma and caller didn't supply one
+    // Need a local dequantized buffer if visual masking is active on L1/L2 luma and caller didn't
+    // supply one
     std::vector<float> local_deq;
     float* deq_buf = out_dequantized;
     const bool use_masking = (!is_chroma && quality < 88);
@@ -1185,7 +1240,8 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
         uint32_t mw = 0, mh = 0;
         if (use_masking && b.level == 1) {
             if (!l1_mask_built) {
-                build_causal_mask_map(deq_buf, bands, 2, quality, 0.10f, 0.08f, l1_mask, l1_mw, l1_mh);
+                build_causal_mask_map(deq_buf, bands, 2, quality, 0.10f, 0.08f, l1_mask, l1_mw,
+                                      l1_mh);
                 l1_mask_built = true;
             }
             if (!l1_mask.empty()) {
@@ -1198,22 +1254,25 @@ double quantize_subbands_f32(const float* coefficients, int32_t* out_quantized,
         // Level-aware RDOQ Lagrangian weight (gentle on structural L3..5, stronger on chroma/HH1)
         float band_lam = is_chroma ? ((b.level == 1) ? 0.074f : 0.064f) : 0.050f;
         if (!is_chroma) {
-            if (b.level >= 3) band_lam = 0.030f;
-            else if (b.level == 2) band_lam = 0.045f;
-            else band_lam = (b.orientation == 3) ? 0.064f : 0.052f;
+            if (b.level >= 3)
+                band_lam = 0.030f;
+            else if (b.level == 2)
+                band_lam = 0.045f;
+            else
+                band_lam = (b.orientation == 3) ? 0.064f : 0.052f;
         }
 
         const SubbandRect* parent = find_parent_band_rdoq(bands, b);
-        total_sse += quantize_detail_band_rdoq(coefficients, out_quantized, deq_buf, b,
-                                               parent, step, mask_ptr, mw, mh, band_lam);
+        total_sse += quantize_detail_band_rdoq(coefficients, out_quantized, deq_buf, b, parent,
+                                               step, mask_ptr, mw, mh, band_lam);
     }
 
     return total_sse;
 }
 
 void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,
-                             const std::vector<SubbandRect>& bands,
-                             uint8_t quality, bool is_chroma, bool is_subsampled) {
+                             const std::vector<SubbandRect>& bands, uint8_t quality, bool is_chroma,
+                             bool is_subsampled) {
     if (!quantized || !out_coefficients) return;
 
     const bool use_masking = (!is_chroma && quality < 88);
@@ -1227,7 +1286,8 @@ void dequantize_subbands_f32(const int32_t* quantized, float* out_coefficients,
         uint32_t mw = 0, mh = 0;
         if (use_masking && b.level == 1) {
             if (!l1_mask_built) {
-                build_causal_mask_map(out_coefficients, bands, 2, quality, 0.10f, 0.08f, l1_mask, l1_mw, l1_mh);
+                build_causal_mask_map(out_coefficients, bands, 2, quality, 0.10f, 0.08f, l1_mask,
+                                      l1_mw, l1_mh);
                 l1_mask_built = true;
             }
             if (!l1_mask.empty()) {
@@ -1317,7 +1377,7 @@ const SubbandRect* find_matching_y_band(const std::vector<SubbandRect>& bands_y,
     return nullptr;
 }
 
-} // namespace
+}  // namespace
 
 int8_t compute_wavelet_cfl_alpha(const float* y_deq, const std::vector<SubbandRect>& bands_y,
                                  const float* c_orig, const std::vector<SubbandRect>& bands_c) {
@@ -1386,4 +1446,4 @@ void apply_wavelet_cfl_inverse(const float* y_deq, const std::vector<SubbandRect
     }
 }
 
-} // namespace oxadel::wavelet
+}  // namespace oxadel::wavelet
