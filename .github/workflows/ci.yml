@@ -60,7 +60,7 @@ jobs:
       - name: Verify CMake install & consumer
         run: |
           cmake --install build --config Release --prefix install-prefix
-          cmake -S tests/cmake-consumer -B build-consumer -DCMAKE_PREFIX_PATH=install-prefix -DCMAKE_BUILD_TYPE=Release
+          cmake -S tests/cmake-consumer -B build-consumer -DCMAKE_PREFIX_PATH=${{ github.workspace }}/install-prefix -DCMAKE_BUILD_TYPE=Release
           cmake --build build-consumer --config Release
           ctest --test-dir build-consumer -C Release --output-on-failure || ./build-consumer/oxadel_consumer || ./build-consumer/Release/oxadel_consumer.exe
       - name: Run Oxadel Python tests (Unix)
